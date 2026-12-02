@@ -280,8 +280,25 @@ Form `H` and `N` from the per-window periodograms `Pyy, Puu, Pyu` (frequency × 
 function spectra2tfest_jackknife(Pyy, Puu, Pyu, h, L)
     Syy, Suu, Syu = vec(sum(Pyy, dims = 2)), vec(sum(Puu, dims = 2)), vec(sum(Pyu, dims = 2))
     H, N = spectra2tfest(Syy, Suu, Syu, h, L)
-    σH = jackknife_std((Syu .- Pyu) ./ (Suu .- Puu))
+    σH = jackknife_std(leave_one_out(Pyu) ./ leave_one_out(Puu))
     return H, N, FRD(H.w, σH)
+end
+
+"""
+    R = leave_one_out(P::AbstractMatrix)
+
+Sums over all columns of `P` except one, `R[:, k] = Σ_{j ≠ k} P[:, j]`. The sums are formed from prefix and suffix sums rather than by subtracting `P[:, k]` from the total, which avoids cancellation when a single column dominates the total.
+"""
+function leave_one_out(P::AbstractMatrix)
+    K = size(P, 2)
+    pre = cumsum(P, dims = 2)
+    suf = reverse(cumsum(reverse(P, dims = 2), dims = 2), dims = 2)
+    R = zero(P)
+    for k in 1:K
+        k > 1 && (R[:, k] .+= @view(pre[:, k-1]))
+        k < K && (R[:, k] .+= @view(suf[:, k+1]))
+    end
+    R
 end
 
 """
@@ -291,10 +308,17 @@ Delete-one jackknife estimate of the standard deviation of an estimator, given t
 """
 function jackknife_std(θ::AbstractMatrix)
     K = size(θ, 2)
-    K >= 2 || throw(ArgumentError("The jackknife uncertainty estimate requires at least two Welch windows, but only $K window is available. Decrease the window length `n`."))
+    check_window_count(K, 2)
     θ̄ = mean(θ, dims = 2)
     sqrt.((K - 1) / K .* vec(sum(abs2, θ .- θ̄, dims = 2)))
 end
+
+"""
+    check_window_count(K, Kmin)
+
+Throw an `ArgumentError` if the number of Welch windows `K` is smaller than the number `Kmin` required by the jackknife uncertainty estimate.
+"""
+check_window_count(K, Kmin) = K >= Kmin || throw(ArgumentError("The jackknife uncertainty estimate requires at least $Kmin Welch windows, but only $K are available. Decrease the window length `n`."))
 
 check_uncertainty_method(method) = method === :welch || throw(ArgumentError("The uncertainty estimate is only available for method = :welch, got method = $(repr(method))"))
 
@@ -405,8 +429,10 @@ end
 
 function spectra2coherence_jackknife(Pyy, Puu, Pyu, h)
     Syy, Suu, Syu = vec(sum(Pyy, dims = 2)), vec(sum(Puu, dims = 2)), vec(sum(Pyu, dims = 2))
+    # With a single retained window, every delete-one coherence equals one
+    check_window_count(size(Pyu, 2), 3)
     κ = spectra2coherence(Syy, Suu, Syu, h)
-    σκ = jackknife_std(@. abs2(Syu - Pyu) / ((Suu - Puu) * (Syy - Pyy)))
+    σκ = jackknife_std(@. abs2($leave_one_out(Pyu)) / ($leave_one_out(Puu) * $leave_one_out(Pyy)))
     return κ, FRD(κ.w, σκ)
 end
 
@@ -442,15 +468,16 @@ end
 Windowed periodograms of the individual Welch windows of the signal segments `ys, us`, as matrices of size (number of frequency bins) × (number of windows). The row sums equal the sums returned by [`wcfft`](@ref).
 """
 function wcfft_windows(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n = minimum(length, ys) ÷ 10, noverlap = n ÷ 2, window = hamming)
-    Xy = Vector{Vector{ComplexF64}}()
-    Xu = Vector{Vector{ComplexF64}}()
+    Pyy = Vector{Vector{Float64}}()
+    Puu = Vector{Vector{Float64}}()
+    Pyu = Vector{Vector{ComplexF64}}()
     foreach_window(ys, us; n, noverlap, window) do xy, xu
-        push!(Xy, xy)
-        push!(Xu, xu)
+        # The products are formed in the precision of the transforms, as in wcfft
+        push!(Pyy, abs2.(xy))
+        push!(Puu, abs2.(xu))
+        push!(Pyu, xy .* conj.(xu))
     end
-    Y = reduce(hcat, Xy)
-    X = reduce(hcat, Xu)
-    abs2.(Y), abs2.(X), Y .* conj.(X)
+    reduce(hcat, Pyy), reduce(hcat, Puu), reduce(hcat, Pyu)
 end
 
 """
@@ -485,114 +512,59 @@ function multiple_coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n
     u = time1(input(d))
     h = sampletime(d)
 
-    U && return multiple_coherence_jackknife(y, u, h; n, noverlap, window)
-
-    Syy, Suu, Syu = wcfft_mimo(y, u, n = n, noverlap = noverlap, window = window)
-
-    n_freqs = length(Syy)
-    γ2 = zeros(n_freqs)
-
-    for i in 1:n_freqs
-        γ2[i] = multiple_coherence_value(Syy[i], Suu[i], Syu[i])
-    end
-
-    Sch = FRD(freqvec(h, γ2), γ2)
-    return Sch
-end
-
-function multiple_coherence_value(Syy, Suu, Syu)
-    s_xy = conj(Syu)
-    num = real(dot(s_xy, Suu \ s_xy))
-    clamp(num / Syy, 0.0, 1.0)
-end
-
-function multiple_coherence_jackknife(y, u, h; n, noverlap, window)
     Y, X = wcfft_mimo_windows(y, u; n, noverlap, window)
     n_freqs, K = size(Y)
+    n_inputs = size(X, 2)
+    # With fewer retained windows than inputs + 1, every delete-one multiple coherence equals one
+    U && check_window_count(K, n_inputs + 2)
     γ2 = zeros(n_freqs)
-    γ2j = zeros(n_freqs, K)
+    γ2j = zeros(n_freqs, U ? K : 0)
     for f in 1:n_freqs
         Xf = X[f, :, :] # n_inputs × K
         Yf = Y[f, :]
-        Syy = sum(abs2, Yf)
-        Suu = Xf * Xf'
-        Syu = conj.(Xf) * Yf
-        γ2[f] = multiple_coherence_value(Syy, Suu, Syu)
+        γ2[f] = multiple_coherence_value(Xf, Yf)
+        U || continue
         for k in 1:K
-            xk = Xf[:, k]
-            γ2j[f, k] = multiple_coherence_value(Syy - abs2(Yf[k]), Suu - xk * xk', Syu - Yf[k] .* conj.(xk))
+            keep = [1:k-1; k+1:K]
+            γ2j[f, k] = multiple_coherence_value(Xf[:, keep], Yf[keep])
         end
     end
     w = freqvec(h, γ2)
-    FRD(w, γ2), FRD(w, jackknife_std(γ2j))
+    U ? (FRD(w, γ2), FRD(w, jackknife_std(γ2j))) : FRD(w, γ2)
+end
+
+"""
+    γ² = multiple_coherence_value(X, Y)
+
+Multiple coherence at one frequency, given the transforms `X` (inputs × windows) and `Y` (windows) of the Welch windows.
+"""
+function multiple_coherence_value(X, Y)
+    Syy = sum(abs2, Y)
+    Suu = X * X'
+    s_xy = X * conj.(Y)
+    num = real(dot(s_xy, Suu \ s_xy))
+    clamp(num / Syy, 0.0, 1.0)
 end
 
 """
     Y, X = wcfft_mimo_windows(y, u; n, noverlap, window)
 
-Discrete Fourier transforms of the windows used in [`wcfft_mimo`](@ref): `Y` of size (number of frequency bins) × (number of windows) for the output, and `X` of size (number of frequency bins) × (number of inputs) × (number of windows) for the inputs.
+Discrete Fourier transforms (non-negative frequencies) of the Welch windows of the output `y` and the inputs `u` (time × inputs), taken along the time axis: `Y` of size (number of frequency bins) × (number of windows) and `X` of size (number of frequency bins) × (number of inputs) × (number of windows).
 """
 function wcfft_mimo_windows(y::AbstractVector, u::AbstractMatrix; n = length(y) ÷ 10, noverlap = n ÷ 2, window = hamming)
     n_samples, n_inputs = size(u)
     n_samples == length(y) || throw(DimensionMismatch("Input and output lengths differ"))
     win, norm2 = DSP.Periodograms.compute_window(window, n)
+    applywin(x) = win === nothing ? x : x .* win
     starts = 1:(n - noverlap):(n_samples - n + 1)
     n_freqs = n ÷ 2 + 1
     Y = zeros(ComplexF64, n_freqs, length(starts))
     X = zeros(ComplexF64, n_freqs, n_inputs, length(starts))
     for (k, i) in enumerate(starts)
-        Y[:, k] .= rfft(y[i:i+n-1] .* win)
-        X[:, :, k] .= rfft(u[i:i+n-1, :] .* win, 1)
+        Y[:, k] .= rfft(applywin(y[i:i+n-1]))
+        X[:, :, k] .= rfft(applywin(u[i:i+n-1, :]), 1)
     end
     Y, X
-end
-
-function wcfft_mimo(y::AbstractVector, u::AbstractMatrix; n = length(y) ÷ 10, noverlap = n ÷ 2, window = hamming)
-    n_samples, n_inputs = size(u)
-    n_samples == length(y) || throw(DimensionMismatch("Input and output lengths differ"))
-
-    win, norm2 = DSP.Periodograms.compute_window(window, n)
-    
-    # Dimensions for FFT
-    n_freqs = n ÷ 2 + 1
-
-    # Initialize Accumulators
-    Syy = zeros(Float64, n_freqs)
-    Suu = [zeros(ComplexF64, n_inputs, n_inputs) for _ in 1:n_freqs]
-    Syu = [zeros(ComplexF64, n_inputs) for _ in 1:n_freqs] # Vector of vectors
-
-    # Calculate window stride
-    step = n - noverlap
-    
-    # Segment Loop (Manual splitting to handle Matrix u safely)
-    for i in 1:step:(n_samples - n + 1)
-        # Extract segments and apply window
-        y_seg = y[i:i+n-1] .* win
-        u_seg = u[i:i+n-1, :] .* win # Broadcast window across columns
-
-        # Compute FFTs
-        Y_f = rfft(y_seg)
-        U_f = rfft(u_seg) # FFT along time dimension (dim 1)
-        
-        # Accumulate Spectra per frequency bin
-        for k in 1:n_freqs
-            Y_k = Y_f[k]       # Scalar
-            U_k = U_f[k, :]    # Vector (1 x Inputs)
-
-            # Auto-spectrum Output (Scalar)
-            Syy[k] += abs2(Y_k)
-
-            # Auto-spectral Matrix Input (Matrix: Inputs x Inputs)
-            # Outer product: U * U'
-            Suu[k] .+= U_k * U_k' 
-
-            # Cross-spectral Vector (Vector: Inputs)
-            # We compute S_yx = Y * U' (Output * conj(Input))
-            Syu[k] .+= Y_k .* conj.(U_k)
-        end
-    end
-
-    return Syy, Suu, Syu
 end
 
 

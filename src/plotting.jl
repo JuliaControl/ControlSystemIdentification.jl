@@ -259,7 +259,7 @@ Calculates and plots the (squared) coherence Function κ. κ close to 1 indicate
 
 `hz` indicates Hertz instead of rad/s
 
-Keyword arguments to `coherence` are supplied as a named tuple as a second positional argument .
+Keyword arguments to `coherence` are supplied as a named tuple as a second positional argument. If the named tuple contains `uncertainty = Val(true)`, a band of ± two jackknife standard deviations is drawn around the coherence.
 """
 coherenceplot
 
@@ -281,11 +281,13 @@ coherenceplot
     title --> "Coherence"
     label --> false
     for i = 1:d.ny
-        frd = coherence(d[i,:]; kwargs...)
+        res = coherence(d[i,:]; kwargs...)
+        frd, σ = res isa Tuple ? res : (res, nothing)
         @series begin
             inds = findall(x -> x == 0, frd.w)
             useinds = setdiff(1:length(frd.w), inds)
             label --> (d.ny == 1 ? "" : "To y_$i")
+            σ === nothing || (ribbon --> 2 .* σ.r[useinds])
             (hz ? 1 / (2π) : 1) .* frd.w[useinds], abs.(frd.r[useinds])
         end
     end

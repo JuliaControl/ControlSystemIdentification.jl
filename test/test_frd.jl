@@ -345,7 +345,29 @@ end
     @test all(≥(0), σκmi.r)
     @test 0 < median(σκmi.r) < 0.2
 
+    # A dominant window does not cause cancellation in the delete-one sums
+    ud = [1e9, 0, 1, 0, 1, 0]
+    yd = [1e9, 0, 1, 0, 3, 0]
+    dd = iddata(yd, ud, 1)
+    Hd, _, σHd = tfest(dd; method = :welch, uncertainty = Val(true), n = 2, noverlap = 0, window = nothing)
+    Hdj = [2.0, 1.0, 1.0] # transfer estimates with window 1, 2 and 3 deleted, at zero frequency
+    @test σHd.r[1] ≈ sqrt(2 / 3 * sum(abs2, Hdj .- mean(Hdj)))
+    @test all(isfinite, coherence(dd; uncertainty = Val(true), n = 2, noverlap = 0, window = nothing)[2].r)
+
+    # Float32 data give the same estimates with and without the uncertainty option
+    d32 = iddata(Float32.(d.y), Float32.(d.u), 1)
+    @test tfest(d32; method = :welch, uncertainty = Val(true), kw...)[2].r ≈ tfest(d32; method = :welch, kw...)[2].r
+
+    # Plotting with uncertainty
+    @test_nowarn coherenceplot(d, (; kw..., uncertainty = Val(true)))
+
+    # Multiple inputs with a rectangular window
+    @test coherence(dmi; n = nw, window = nothing, uncertainty = Val(true))[1].r ≈ coherence(dmi; n = nw, window = nothing).r
+
     # Errors
+    @test_throws ArgumentError coherence(d; uncertainty = Val(true), n = 2000, noverlap = 0) # two windows
+    @test coherence(dmi; uncertainty = Val(true), n = 1000, noverlap = 0) isa Tuple # two inputs: four windows suffice, three do not
+    @test_throws ArgumentError coherence(dmi; uncertainty = Val(true), n = 1300, noverlap = 0)
     @test_throws ArgumentError tfest(d; uncertainty = Val(true)) # default method = :corr
     @test_throws ArgumentError coherence(d; method = :corr, uncertainty = Val(true))
     @test_throws ArgumentError tfest(d; method = :welch, uncertainty = Val(true), n = 4000) # a single window

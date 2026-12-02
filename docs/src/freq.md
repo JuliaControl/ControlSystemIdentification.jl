@@ -56,12 +56,14 @@ G, N, σG = tfest(dn; method = :welch, n = 1000, uncertainty = Val(true))
 k, σk    = coherence(dn; n = 1000, uncertainty = Val(true))
 inds = 2:length(G.w) # exclude the zero frequency from the logarithmic axis
 mag  = abs.(G.r[inds])
-plot(G.w[inds], mag, ribbon = (min.(2σG.r[inds], 0.99mag), 2σG.r[inds]), xscale = :log10, yscale = :log10, lab = "|G| ± 2σ", layout = 2)
+plot(G.w[inds], mag, ribbon = (min.(2σG.r[inds], 0.99mag), 2σG.r[inds]), xscale = :log10, yscale = :log10, lab = "|G| ± 2σ_G", layout = 2)
 plot!(G.w[inds], abs.(vec(freqresp(c2d(sys, h), G.w[inds]))), sp = 1, lab = "True system", l = (:black, :dash))
 plot!(k.w[inds], k.r[inds], ribbon = 2σk.r[inds], xscale = :log10, yscale = :identity, ylims = (0, 1), sp = 2, lab = "κ² ± 2σ")
 DisplayAs.PNG(current()) # hide
 ```
-The jackknife estimate treats the windows as independent. Overlapping windows are correlated, the estimate is therefore approximate. It does not account for bias, such as the bias caused by spectral leakage at sharp resonances.
+Here, `σG` is the standard deviation of the complex-valued estimate, ``\sqrt{\operatorname{Var}(\operatorname{Re} G) + \operatorname{Var}(\operatorname{Im} G)}``, which is an upper bound on the standard deviation of the magnitude ``|G|`` to first order. The band in the left figure thus indicates the total error of the estimate, including the phase error. A band around the coherence is also drawn by `coherenceplot(dn, (; n = 1000, uncertainty = Val(true)))`.
+
+The jackknife estimate treats the windows as independent. Overlapping windows are correlated, the estimate is therefore approximate. It does not account for bias, such as the bias caused by spectral leakage at sharp resonances. For the coherence, the jackknife estimate is also inaccurate at frequencies where the true coherence is close to zero, where it overestimates the variance (by approximately a factor of two for vanishing coherence). The coherence uncertainty requires at least three windows, and at least `m + 2` windows for `m` inputs.
 
 See the [example notebooks](https://github.com/JuliaControl/ControlExamples.jl?files=1) for more details.
 
