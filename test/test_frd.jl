@@ -478,8 +478,9 @@ end
         end
         Hm = reduce(hcat, Hs)
         σH_mc = vec(sqrt.(sum(abs2, Hm .- mean(Hm, dims = 2), dims = 2) ./ (size(Hm, 2) - 1)))
-        rH = mean(σHs) ./ σH_mc
-        rκ = mean(σκs) ./ vec(std(reduce(hcat, κs), dims = 2))
+        # The mean predicted variance is compared with the empirical variance
+        rH = sqrt.(mean(σ -> σ .^ 2, σHs)) ./ σH_mc
+        rκ = sqrt.(mean(σ -> σ .^ 2, σκs)) ./ vec(std(reduce(hcat, κs), dims = 2))
         @test 0.85 < median(rH) < 1.15
         @test 0.85 < median(rκ) < 1.2
         @test all(r -> 0.6 < r < 1.6, rH)
@@ -500,7 +501,40 @@ end
     @test κmi.r ≈ coherence(dmi; n = 256).r
     @test all(≥(0), σκmi.r)
 
+    # High signal-to-noise ratio: bounded work and no cancellation
+    @test CSI.coherence_std(1, 19, 1e8, false) < 1e-8
+    @test (@elapsed CSI.coherence_std(1, 19, 1e8, false)) < 1
+    θ = 1e5 # compare with the standard deviation of the complement 1 - κ² obtained from simulation of the Goodman distribution
+    @test CSI.coherence_std(1, 19, θ, false) ≈ CSI.coherence_std(1, 19, θ * (1 + 1e-9), false) rtol = 1e-6
+    # The discrete sum and the gamma approximation agree where they meet
+    θs = 1e3 # mean 19θ with spread well beyond the discrete limit
+    @test CSI.beta_mixture_std(1, 18, 19, θs) ≈ CSI.beta_mixture_std(1, 18, 19.0, θs) rtol = 1e-9
+    σdisc = CSI.beta_mixture_std(1, 18, 19, 300.0) # discrete sum
+    σgrid = CSI.beta_mixture_std(1, 18, 19, 3000.0) # gamma approximation
+    @test σgrid < σdisc
+    # Noiseless data give zero uncertainty
+    dn0 = iddata(2 .* d.u, d.u, 1)
+    _, _, σH_n0 = tfest(dn0; method = :welch, uncertainty = Val(:analytic), kw...)
+    @test maximum(σH_n0.r) < 1e-12
+    @test maximum(coherence(dn0; uncertainty = Val(:analytic), kw...)[2].r) < 1e-6
+    # A frequency at which the input is not excited gives NaN at that frequency only
+    ualt = repeat([1.0, -1.0], T ÷ 2)
+    dalt = iddata(randn(T), ualt .+ 0 .* randn(T), 1)
+    Halt, _, σHalt = tfest(dalt; method = :welch, uncertainty = Val(:analytic), n = 64, window = nothing)
+    @test isnan(σHalt.r[1])
+    @test all(isfinite, σHalt.r[end])
+    κalt, σκalt = coherence(iddata(randn(T), ualt, 1); uncertainty = Val(:analytic), n = 64, window = nothing)
+    @test isnan(σκalt.r[1])
+    # No output power: the coherence and its uncertainty are undefined
+    @test all(isnan, coherence(iddata(zeros(T), d.u, 1); uncertainty = Val(:analytic), kw...)[2].r)
+
     # Errors
+    @test_throws ArgumentError tfest(d; method = :weclh, uncertainty = Val(:analytic))
+    @test_throws ArgumentError coherence(d; method = :weclh)
+    @test_throws ArgumentError coherence(dmi; method = :corr, n = 256)
+    dmi3 = iddata(dmi.y[:, 1:66], dmi.u[:, 1:66], 1) # three heavily overlapping windows
+    @test_throws ArgumentError coherence(dmi3; uncertainty = Val(:analytic), n = 64, noverlap = 63, window = nothing) # Keff ≤ number of inputs
+    @test_throws ArgumentError tfest(d, 1e-4; uncertainty = Val(:analytic)) # too narrow lag window
     @test_throws ArgumentError tfest(d; uncertainty = Val(:bootstrap))
     @test_throws ArgumentError coherence(d; method = :corr, uncertainty = Val(:jackknife))
     @test_throws ArgumentError tfest(d; method = :welch, uncertainty = Val(:analytic), n = T) # a single window

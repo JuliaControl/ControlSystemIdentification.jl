@@ -225,7 +225,7 @@ With `uncertainty = Val(:analytic)`, the input is treated as known and the noise
 
 where ``u = (U_1, …, U_K)``, ``σ_V^2 = E|V_k|^2``, and ``C_{kj} = E[V_k V_j^*]/σ_V^2 = ρ(s_k - s_j) e^{iω(s_k - s_j)}`` accounts for the correlation between overlapping windows starting at samples ``s_k, s_j``, with ``ρ(Δ) = \\sum_t w_t w_{t+Δ} / \\sum_t w_t^2``. The noise variance is estimated without bias from the residual ``R = \\sum_k |Y_k - \\hat H U_k|^2`` as ``\\hat σ_V^2 = R / (K - q)``, with ``q = u^H C u / u^H u`` (``q = 1`` for windows that do not overlap). Windows in different data segments are uncorrelated. For the correlogram method, ``\\hat σ_H^2 = R / ((K_\\text{eff} - 1) S_{uu})`` with the spectral estimates ``S``, ``R = S_{yy} - |S_{yu}|^2/S_{uu}``, and the equivalent number of independent windows ``K_\\text{eff} = N / \\sum_τ w_τ^2`` of the lag window ``w``.
 
-Since the noise variance is estimated, ``|\\hat H - H|^2 / \\hat σ_H^2`` follows an ``F(2, 2(K-1))`` distribution for windows that do not overlap, which can be used to form confidence regions for small ``K``. The analytic estimate is more accurate than the jackknife estimate when its assumptions hold, in particular for a small number of windows, while the jackknife estimate does not rely on the Gaussian assumption.
+Since the noise variance is estimated, ``|\\hat H - H|^2 / \\hat σ_H^2`` follows an ``F(2, 2(K-1))`` distribution for windows that do not overlap, which can be used to form confidence regions for small ``K``. At the zero and Nyquist frequencies, where the transforms of real-valued data are real-valued, it follows an ``F(1, K-1)`` distribution. For the correlogram method, the estimate assumes an input spectrum that varies slowly over the bandwidth of the lag window, and requires a lag window that spans many lags. The distribution of the coherence estimated with a lag window is approximated by that of ``K_\\text{eff}`` independent windows, which tends to overestimate the standard deviation of the coherence where the coherence is high. With overlapping windows, the noise is assumed to be approximately white over the bandwidth of the window function. The analytic estimate is more accurate than the jackknife estimate when its assumptions hold, in particular for a small number of windows, while the jackknife estimate does not rely on the Gaussian assumption.
 
 ## Jackknife uncertainty estimate
 With `uncertainty = Val(:jackknife)`, the uncertainty estimate is computed with a delete-one jackknife over the Welch windows: with ``K`` windows, ``K`` estimates ``H_{(k)}`` are formed from the spectral sums with the contribution of window ``k`` removed, and the variance is estimated as ``\\frac{K-1}{K} \\sum_k |H_{(k)} - \\bar H|^2``, where ``\\bar H`` is the mean of the ``H_{(k)}``. The estimate assumes that the windows are independent. Overlapping windows are correlated, the jackknife estimate is thus approximate and tends to underestimate the variance slightly for the default overlap of 50%. At least two windows are required, and the estimate is more reliable the more windows are used. The jackknife estimate does not account for bias, such as the bias caused by spectral leakage or by noise that is correlated with the input.
@@ -234,6 +234,7 @@ function tfest(d::AbstractIdData, σ::Real = 0.05; method = :corr, n = length(d)
     check_time_domain(d)
     d.nu == 1 || error("Cannot perform tfest on multiple-input data. Consider using time-domain estimation or statespace estimation.")
     um = uncertainty_method(U)
+    check_method(method)
     check_uncertainty_method(method, um)
     if d.ny > 1
         return stack_outputs([tfest(d[i,1], σ; method, n, noverlap, window, uncertainty) for i in 1:d.ny], Val(um === :none ? 2 : 3))
@@ -243,9 +244,9 @@ function tfest(d::AbstractIdData, σ::Real = 0.05; method = :corr, n = length(d)
         return spectra2tfest_jackknife(wcfft_windows([y], [u]; n, noverlap, window)..., h)
     elseif um === :analytic
         if method === :welch
-            return tfest_analytic(welch_analytic([y], [u]; n, noverlap, window), h)
+            return tfest_analytic(welch_analytic([y], [u]; n, noverlap, window, coherence = false), h)
         else
-            return tfest_analytic(corr_analytic(y, u, σ), h)
+            return tfest_analytic(corr_analytic(y, u, σ; coherence = false), h)
         end
     end
     if method === :welch
@@ -283,7 +284,7 @@ function tfest(ds::AbstractVector{<:AbstractIdData}; method = :welch, n = minimu
     if um === :jackknife
         return spectra2tfest_jackknife(wcfft_windows(ys, us; n, noverlap, window)..., h)
     elseif um === :analytic
-        return tfest_analytic(welch_analytic(ys, us; n, noverlap, window), h)
+        return tfest_analytic(welch_analytic(ys, us; n, noverlap, window, coherence = false), h)
     end
     Syy, Suu, Syu, L = wcfft(ys, us; n, noverlap, window)
     return spectra2tfest(Syy, Suu, Syu, h, L)
@@ -347,7 +348,7 @@ end
 
 Throw an `ArgumentError` if the number of Welch windows `K` is smaller than the number `Kmin` required by the jackknife uncertainty estimate.
 """
-check_window_count(K, Kmin) = K >= Kmin || throw(ArgumentError("The jackknife uncertainty estimate requires at least $Kmin Welch windows, but only $K are available. Decrease the window length `n`."))
+check_window_count(K, Kmin) = K >= Kmin || throw(ArgumentError("The uncertainty estimate requires at least $Kmin Welch windows, but only $K are available. Decrease the window length `n`."))
 
 """
     uncertainty_method(U)
@@ -360,6 +361,8 @@ function uncertainty_method(U)
     U === :analytic && return :analytic
     throw(ArgumentError("The keyword argument `uncertainty` must be one of Val(false), Val(:analytic), Val(:jackknife) or Val(true), got Val($(repr(U)))"))
 end
+
+check_method(method) = method in (:welch, :corr) || throw(ArgumentError("Unknown method $(repr(method)), expected :welch or :corr"))
 
 function check_uncertainty_method(method, um)
     um === :jackknife && method !== :welch && throw(ArgumentError("The jackknife uncertainty estimate is only available for method = :welch, got method = $(repr(method)). The analytic estimate, uncertainty = Val(:analytic), is available for both methods."))
@@ -428,18 +431,20 @@ See also [`coherenceplot`](@ref)
 # Extended help:
 For the signal model ``y = Gu + v``, ``κ²`` is defined as
 ```math
-κ(ω)^2 = \\dfrac{S_{uy}}{S_{uu} S_{yy}} = \\dfrac{|G(iω)|^2S_{uu}^2}{S_{uu} (|G(iω)|^2S_{uu}^2 + S_{vv})} = \\dfrac{1}{1 + \\dfrac{S_{vv}}{S_{uu}|G(iω)|^2}}
+κ(ω)^2 = \\dfrac{|S_{uy}|^2}{S_{uu} S_{yy}} = \\dfrac{|G(iω)|^2S_{uu}^2}{S_{uu} (|G(iω)|^2S_{uu} + S_{vv})} = \\dfrac{1}{1 + \\dfrac{S_{vv}}{S_{uu}|G(iω)|^2}}
 ```
 from which it is obvious that ``0 ≤ κ² ≤ 1`` and that κ² is close to 1 if the noise energy ``S_{vv}`` is small compared to the output energy due to the input ``S_{uu}|G(iω)|^2``.
 
-With `uncertainty = Val(:analytic)`, the input and the noise are treated as jointly Gaussian processes. For ``K`` independent windows and ``m`` inputs, the estimate ``\\hat κ^2`` conditional on the input follows a noncentral beta distribution with parameters ``m``, ``K - m`` and noncentrality ``2|G|^2 S_{uu} / σ_V^2``, where ``σ_V^2`` is the noise power of a window. For Gaussian input, ``S_{uu}`` is gamma distributed, which results in the distribution of Goodman (1963), see also Carter, Knapp and Nuttall (1973). The signal-to-noise ratio ``κ^2 / (1 - κ^2)`` is estimated from the data without bias, overlapping windows are accounted for by the equivalent number of windows ``K_\\text{eff} = K^2 / \\sum_{k,j} ρ_{kj}^2`` (Welch, 1967), where ``ρ_{kj}`` is the correlation between windows ``k`` and ``j``, and the standard deviation of this distribution is returned. At the zero and Nyquist frequencies, the transforms are real-valued and the distribution with half the degrees of freedom is used. The distribution also shows that ``\\hat κ^2`` is biased upwards; for ``κ^2 = 0``, ``E[\\hat κ^2] = m / K``.
+With `uncertainty = Val(:analytic)`, the input and the noise are treated as jointly Gaussian processes. For ``K`` independent windows and ``m`` inputs, the estimate ``\\hat κ^2`` conditional on the input follows a noncentral beta distribution with parameters ``m``, ``K - m`` and noncentrality ``2|G|^2 S_{uu} / σ_V^2``, where ``σ_V^2`` is the noise power of a window. For Gaussian input, ``S_{uu}`` is gamma distributed, which results in the distribution of Goodman (1963), see also Carter, Knapp and Nuttall (1973). The signal-to-noise ratio ``κ^2 / (1 - κ^2)`` is estimated from the data, without bias for independent windows before it is truncated at zero, and the standard deviation of the distribution at the estimated signal-to-noise ratio is returned. Overlapping windows are accounted for approximately by the equivalent number of windows ``K_\\text{eff} = K^2 / \\sum_{k,j} ρ_{kj}^2`` (Welch, 1967), where ``ρ_{kj}`` is the correlation between windows ``k`` and ``j``. Where the coherence is undefined (no output power, or no input excitation), the standard deviation is `NaN`. At the zero and Nyquist frequencies, the transforms are real-valued and the distribution with half the degrees of freedom is used. The distribution also shows that ``\\hat κ^2`` is biased upwards; for ``κ^2 = 0``, ``E[\\hat κ^2] = m / K``.
 """
 function coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, method=:welch, σ = 0.05, uncertainty::Val{U} = Val(false)) where U
     check_time_domain(d)
     noutputs(d) == 1 || throw(ArgumentError("coherence only supports a single output. Index the data object like `d[i,:]` to obtain the `i`:th output."))
     um = uncertainty_method(U)
+    check_method(method)
     check_uncertainty_method(method, um)
     if ninputs(d) > 1
+        method === :welch || throw(ArgumentError("coherence with multiple inputs only supports method = :welch"))
         return multiple_coherence(d; n, noverlap, window, σ, uncertainty)
     end
     y, u, h = vec(output(d)), vec(input(d)), sampletime(d)
@@ -583,9 +588,9 @@ end
 """
     r = welch_analytic(ys, us; n, noverlap, window)
 
-Welch spectral sums of the signal segments `ys, us` together with the analytic estimates of the standard deviations of the transfer-function estimate and of the squared coherence, see the extended help of [`tfest`](@ref) and [`coherence`](@ref). Returns a named tuple with the fields `Syy, Suu, Syu, L, σH, σκ2`.
+Welch spectral sums of the signal segments `ys, us` together with the analytic estimates of the standard deviations of the transfer-function estimate and (if `coherence`) of the squared coherence, see the extended help of [`tfest`](@ref) and [`coherence`](@ref). Returns a named tuple with the fields `Syy, Suu, Syu, L, σH, σκ2`.
 """
-function welch_analytic(ys, us; n, noverlap, window)
+function welch_analytic(ys, us; n, noverlap, window, coherence = true)
     win, _ = DSP.Periodograms.compute_window(window, n)
     nfft = nextfastfft(n)
     Xy = Vector{Vector{ComplexF64}}()
@@ -601,10 +606,11 @@ function welch_analytic(ys, us; n, noverlap, window)
     nf, K = size(Y)
     check_window_count(K, 2)
     pairs, Keff = window_pairs(starts, win, n)
+    check_effective_windows(Keff, 1)
     σH = zeros(nf)
     σκ2 = zeros(nf)
     for f in 1:nf
-        r = analytic_frequency(reshape(X[f, :], K, 1), Y[f, :], pairs, 2π * (f - 1) / nfft, Keff, is_real_bin(f, nfft))
+        r = analytic_frequency(reshape(X[f, :], K, 1), Y[f, :], pairs, 2π * (f - 1) / nfft, Keff, is_real_bin(f, nfft); coherence)
         σH[f] = sqrt(real(r.Σg[1, 1]))
         σκ2[f] = r.σγ2
     end
@@ -617,23 +623,31 @@ end
 """
     r = corr_analytic(y, u, σ)
 
-Correlogram spectral estimates together with the analytic estimates of the standard deviations of the transfer-function estimate and of the squared coherence, based on the equivalent number of independent windows ``K_\\text{eff} = N / \\sum_τ w_τ^2`` of the lag window ``w``. Returns a named tuple with the fields `Syy, Suu, Syu, L, σH, σκ2`.
+Correlogram spectral estimates together with the analytic estimates of the standard deviations of the transfer-function estimate and (if `coherence`) of the squared coherence, based on the equivalent number of independent windows ``K_\\text{eff} = N / \\sum_τ w_τ^2 (1 - |τ|/N)`` of the lag window ``w``. The estimates assume an input spectrum that varies slowly over the bandwidth of the lag window. Returns a named tuple with the fields `Syy, Suu, Syu, L, σH, σκ2`.
 """
-function corr_analytic(y, u, σ)
+function corr_analytic(y, u, σ; coherence = true)
     N = length(y)
     Syy0, Suu0, Syu = fft_corr(y, u, σ)
     Syy, Suu = real(Syy0), real(Suu0)
-    Keff = N / sum(abs2, gaussian(2N - 1, σ))
-    Keff > 2 || throw(ArgumentError("The lag window corresponds to $(round(Keff, digits=2)) independent windows, at least two are required for the analytic uncertainty estimate. Decrease the width σ of the lag window."))
+    # Squared lag window weighted by the number of products in each lag of the cross-correlation
+    w2 = sum(abs2(w) * (1 - abs(τ) / N) for (w, τ) in zip(gaussian(2N - 1, σ), -(N - 1):(N - 1)))
+    w2 >= 10 || throw(ArgumentError("The lag window is too narrow for the analytic uncertainty estimate (Σ_τ w_τ² = $(round(w2, sigdigits = 3)), at least 10 is required). Increase the width σ of the lag window."))
+    Keff = N / w2
+    check_effective_windows(Keff, 1)
     nf = length(Syu)
     σH = zeros(nf)
-    σκ2 = zeros(nf)
+    σκ2 = fill(NaN, nf)
     for f in 1:nf
         explained = abs2(Syu[f]) / Suu[f]
         R = max(Syy[f] - explained, 0.0)
         σH[f] = sqrt(R / ((Keff - 1) * Suu[f]))
-        δ = R > 0 ? max((Keff - 1) * explained / R - 1, 0.0) : Inf
-        σκ2[f] = coherence_std(1, Keff, δ / Keff, f == 1) # the transform length 2N - 1 is odd, only the zero frequency is real-valued
+        coherence || continue
+        # The transform length 2N - 1 is odd, only the zero frequency is real-valued
+        realbin = f == 1
+        Syy[f] > 0 || continue
+        # The bias correction of snr_estimate assumes independent windows; for the lag window it
+        # overcorrects, so the signal-to-noise ratio is estimated without it
+        σκ2[f] = R > 0 ? coherence_std(1, Keff, max((Keff - 1) * explained / R - 1, 0.0) / Keff, realbin) : 0.0
     end
     (; Syy, Suu, Syu, L = N, σH, σκ2)
 end
@@ -683,15 +697,18 @@ end
 
 Analytic uncertainty at one frequency for the model `y = A g + v`, where row `k` of `A` (windows × inputs) and `y[k]` are the input and output transforms of window `k`, and the noise transforms are Gaussian with covariance `σ_V² C`, `C[k, j] = ρ exp(iωΔ)` for the overlapping `pairs` (see [`window_pairs`](@ref)) and `C[k, k] = 1`. Returns a named tuple with the least-squares estimate `g`, its covariance `Σg` conditional on the input, the squared (multiple) coherence `γ2` and its standard deviation `σγ2` for Gaussian input, see [`coherence_std`](@ref).
 """
-function analytic_frequency(A::AbstractMatrix, y::AbstractVector, pairs, ω, Keff, realbin)
+function analytic_frequency(A::AbstractMatrix, y::AbstractVector, pairs, ω, Keff, realbin; coherence = true)
     K, m = size(A)
     S = A' * A
+    F = cholesky(Hermitian(S); check = false)
+    if !issuccess(F) # the input is not excited at this frequency
+        return (; g = fill(complex(NaN), m), Σg = fill(complex(NaN), m, m), γ2 = NaN, σγ2 = NaN)
+    end
     b = A' * y
-    Si = inv(S)
-    g = Si * b
+    g = F \ b
     yy = sum(abs2, y)
+    R = sum(abs2, y - A * g)
     explained = real(dot(b, g))
-    R = max(yy - explained, 0.0)
     M = Matrix{ComplexF64}(S)
     for (k, j, ρ, Δ) in pairs
         c = ρ * cis(ω * Δ)
@@ -699,13 +716,35 @@ function analytic_frequency(A::AbstractMatrix, y::AbstractVector, pairs, ω, Kef
         aj = @view A[j, :]
         M .+= c .* conj.(ak) .* transpose(aj) .+ conj(c) .* conj.(aj) .* transpose(ak)
     end
+    Si = inv(F)
     q = real(tr(Si * M))
     σv2 = R / (K - q)
     Σg = σv2 .* (Si * M * Si)
+    if !coherence || yy == 0 # the coherence is undefined without output power
+        return (; g, Σg, γ2 = NaN, σγ2 = NaN)
+    end
     γ2 = clamp(explained / yy, 0.0, 1.0)
-    δ = σv2 > 0 ? max(explained / σv2 - q, 0.0) : Inf # unbiased estimate of g' S g / σ_V²
-    (; g, Σg, γ2, σγ2 = coherence_std(m, Keff, δ / K, realbin))
+    σγ2 = R > 0 ? coherence_std(m, Keff, snr_estimate(explained / σv2, q, K, Keff - m, realbin), realbin) : 0.0
+    (; g, Σg, γ2, σγ2)
 end
+
+"""
+    θ = snr_estimate(r, q, K, ν, realbin)
+
+Estimate of the signal-to-noise ratio ``θ = |G|^2 Φ_u / Φ_v`` from the ratio `r` between the explained output power and the estimated noise power of a window, where `q` is the expected explained power of the noise in units of the noise power of a window, `K` the number of windows, and `ν` the (effective) number of degrees of freedom of the residual. For independent windows, `r (ν - c) / ν - q` is an unbiased estimate of ``Kθ``, with `c = 1` for complex-valued and `c = 2` for real-valued transforms (`realbin`). The estimate is truncated at zero, and for overlapping windows, `ν` is approximated by the equivalent number of windows.
+"""
+function snr_estimate(r, q, K, ν, realbin)
+    c = realbin ? 2 : 1
+    factor = ν > c ? (ν - c) / ν : 1.0
+    max(factor * r - q, 0.0) / K
+end
+
+"""
+    check_effective_windows(Keff, m)
+
+Throw an `ArgumentError` unless the equivalent number of independent windows `Keff` exceeds the number of inputs `m`.
+"""
+check_effective_windows(Keff, m) = Keff > m || throw(ArgumentError("The windows correspond to $(round(Keff, sigdigits = 3)) independent windows, which is not more than the number of inputs ($m). The analytic uncertainty estimate requires more data, a shorter window length `n`, or less overlap `noverlap`."))
 
 """
     coherence_std(m, Keff, θ, realbin)
@@ -727,27 +766,37 @@ Standard deviation of the mixture of beta distributions with parameters `a + j, 
 function beta_mixture_std(a, b, r, θ)
     b > 0 || return NaN
     θ > 0 || return sqrt(a * b / ((a + b)^2 * (a + b + 1)))
-    p = θ / (1 + θ)
+    # Conditional mean of the complement 1 - X ~ Beta(b, a + j) and conditional variance of X,
+    # combined by the law of total variance to avoid cancellation for X close to one
+    cmean(j) = b / (a + b + j)
+    cvar(j) = (a + j) * b / ((a + b + j)^2 * (a + b + j + 1))
     μ, sd = r * θ, sqrt(r * θ * (1 + θ))
-    jhi = ceil(Int, μ + 12sd + 10)
-    jlo = max(0, floor(Int, μ - 12sd - 10))
-    jm = clamp(floor(Int, (r - 1) * θ), jlo, jhi) # mode
-    w = zeros(jhi - jlo + 1) # weights relative to the mode
-    w[jm - jlo + 1] = 1.0
-    for j in jm:jhi-1
-        w[j - jlo + 2] = w[j - jlo + 1] * (j + r) / (j + 1) * p
-    end
-    for j in jm:-1:jlo+1
-        w[j - jlo] = w[j - jlo + 1] * j / ((j - 1 + r) * p)
+    if 24sd + 20 <= 20_000
+        jlo = max(0, floor(Int, μ - 12sd - 10))
+        jhi = ceil(Int, μ + 12sd + 10)
+        p = θ / (1 + θ)
+        js = jlo:jhi
+        jm = clamp(floor(Int, (r - 1) * θ), jlo, jhi) # mode
+        w = zeros(length(js)) # weights relative to the mode
+        w[jm - jlo + 1] = 1.0
+        for j in jm:jhi-1
+            w[j - jlo + 2] = w[j - jlo + 1] * (j + r) / (j + 1) * p
+        end
+        for j in jm:-1:jlo+1
+            w[j - jlo] = w[j - jlo + 1] * j / ((j - 1 + r) * p)
+        end
+    else
+        # For large means, the negative binomial distribution is approximated by the gamma distribution
+        # with the same mean and variance, evaluated on a dense grid
+        k, s = μ^2 / sd^2, sd^2 / μ
+        js = range(max(0.0, μ - 12sd), μ + 12sd, length = 20_001)
+        logw = [(k - 1) * log(x) - x / s for x in js]
+        w = exp.(logw .- maximum(logw))
     end
     w ./= sum(w)
-    m1 = m2 = 0.0
-    for (i, j) in enumerate(jlo:jhi)
-        c = a + b + j
-        m1 += w[i] * (a + j) / c
-        m2 += w[i] * (a + j) * (a + j + 1) / (c * (c + 1))
-    end
-    sqrt(max(m2 - m1^2, 0.0))
+    m = sum(w[i] * cmean(j) for (i, j) in enumerate(js))
+    v = sum(w[i] * (cvar(j) + (cmean(j) - m)^2) for (i, j) in enumerate(js))
+    sqrt(v)
 end
 
 function multiple_coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, σ = 0.05, uncertainty::Val{U} = Val(false)) where U
@@ -768,6 +817,7 @@ function multiple_coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n
         check_window_count(K, n_inputs + 1)
         win, _ = DSP.Periodograms.compute_window(window, n)
         pairs, Keff = window_pairs(collect(0:(n - noverlap):(K - 1) * (n - noverlap)), win, n)
+        check_effective_windows(Keff, n_inputs)
     end
     γ2 = zeros(n_freqs)
     γ2j = zeros(n_freqs, um === :jackknife ? K : 0)
