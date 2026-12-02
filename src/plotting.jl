@@ -254,39 +254,42 @@ end
 @userplot Coherenceplot
 """
     coherenceplot(d, [(;n=..., noverlap=...); hz=false)
+    coherenceplot(ds::AbstractVector{<:AbstractIdData}, [(;n=..., noverlap=...); hz=false)
 
 Calculates and plots the (squared) coherence Function κ. κ close to 1 indicates a good explainability of energy in the output signal by energy in the input signal. κ << 1 indicates that either the system is nonlinear, or a strong noise contributes to the output energy.
 
 `hz` indicates Hertz instead of rad/s
 
-Keyword arguments to `coherence` are supplied as a named tuple as a second positional argument. If the named tuple contains `uncertainty = Val(true)`, a band of ± two jackknife standard deviations is drawn around the coherence.
+If a vector of data segments `ds` is given, the Welch estimate pooled over the windows of all segments is plotted, see `coherence(ds::AbstractVector{<:AbstractIdData})`.
+
+Keyword arguments to `coherence` are supplied as a named tuple as a second positional argument. If the named tuple contains `uncertainty = Val(:analytic)` or `uncertainty = Val(:jackknife)`, a band of ± two estimated standard deviations is drawn around the coherence.
 """
 coherenceplot
 
 @recipe function coherenceplot(p::Coherenceplot; hz = false)
     ae =
-        ArgumentError("Call like this: coherenceplot(iddata; hz=false)")
+        ArgumentError("Call like this: coherenceplot(iddata; hz=false) or coherenceplot([iddata1, iddata2, ...]; hz=false)")
     d = p.args[1]
-    d isa AbstractIdData || throw(ae)
+    d isa AbstractIdData || (d isa AbstractVector{<:AbstractIdData} && !isempty(d)) || throw(ae)
+    ny = d isa AbstractIdData ? d.ny : noutputs(d[1])
     if length(p.args) >= 2
         kwargs = p.args[2]
     else
         kwargs = NamedTuple()
     end
-    y, u, h = output(d), input(d), sampletime(d)
     yscale --> :identity
     xscale --> :log10
     ylims --> (0, 1)
     xguide --> (hz ? "Frequency [Hz]" : "Frequency [rad/s]")
     title --> "Coherence"
     label --> false
-    for i = 1:d.ny
-        res = coherence(d[i,:]; kwargs...)
+    for i = 1:ny
+        res = coherence(d isa AbstractIdData ? d[i,:] : [di[i,:] for di in d]; kwargs...)
         frd, σ = res isa Tuple ? res : (res, nothing)
         @series begin
             inds = findall(x -> x == 0, frd.w)
             useinds = setdiff(1:length(frd.w), inds)
-            label --> (d.ny == 1 ? "" : "To y_$i")
+            label --> (ny == 1 ? "" : "To y_$i")
             σ === nothing || (ribbon --> 2 .* σ.r[useinds])
             (hz ? 1 / (2π) : 1) .* frd.w[useinds], abs.(frd.r[useinds])
         end

@@ -250,6 +250,12 @@ littlefrd = FRD([1, 2], [im, 2*im])
     @test size(Hm.r) == (2, 1, length(Hs.w))
     @test Hm.r[2, 1, :] ≈ Hs.r
 
+    # Plotting the pooled coherence
+    @test_nowarn coherenceplot(ds, kw)
+    @test_nowarn coherenceplot(ds, (; kw..., uncertainty = Val(:analytic)))
+    @test_nowarn coherenceplot(dsm, kw) # multiple outputs, one series per output
+    @test_throws ArgumentError coherenceplot(CSI.AbstractIdData[])
+
     # Errors
     @test_throws ArgumentError tfest(ds; method = :corr)
     @test_throws ArgumentError coherence(ds; method = :corr)
