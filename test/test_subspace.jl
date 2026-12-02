@@ -438,3 +438,85 @@ Modal form of the estimated system gets one pole in 1, and the B and C matrix en
 The disturbance state is observable but not controllable
 =#
 end
+
+@testset "subspaceid jackknife uncertainty" begin
+    @info "Testing subspaceid jackknife uncertainty"
+    Ts = 0.1
+    G = c2d(tf(1, [1, 0.4, 1]) * tf(1, [1, 1]), Ts) |> ss
+    w = exp10.(range(-1, log10(0.9pi/Ts), length = 6))
+    N = 3000
+    rng = MersenneTwister(1)
+    u = randn(rng, 1, N)
+    y = lsim(G, u).y .+ 0.05 .* randn(rng, 1, N)
+    d = iddata(y, u, Ts)
+
+    sys0 = subspaceid(d, 3)
+    @test sys0 isa N4SIDStateSpace
+    sys, unc = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 8)
+    @test sys.A == sys0.A && sys.B == sys0.B && sys.C == sys0.C && sys.D == sys0.D && sys.K == sys0.K
+    @test unc isa SubspaceJackknife
+    @test length(unc.replicates) == length(unc.blocks) == 8
+    @test all(isdisjoint(unc.blocks[i], unc.blocks[i+1]) && last(unc.blocks[i]) + 1 == first(unc.blocks[i+1]) for i in 1:7)
+    # Replicates are expressed in the state basis of the full-data model
+    @test all(norm(r.A - sys.A) < 0.1norm(sys.A) for r in unc.replicates)
+    @test all(norm(r.C - sys.C) < 0.1norm(sys.C) for r in unc.replicates)
+    @test all(r.nx == 3 for r in unc.replicates)
+
+    _, unct = subspaceid(d, 3; uncertainty = Val(true), nblocks = 8)
+    @test all(r1.A == r2.A for (r1, r2) in zip(unc.replicates, unct.replicates))
+
+    σ = jackknife_std(s -> vec(freqresp(s, w)), unc)
+    @test size(σ) == (length(w),) && all(σ .> 0)
+    @test jackknife_std(s -> dcgain(s)[], unc) isa Real
+    σp = pole_std(sys, unc)
+    @test length(σp) == 3 && all(isfinite, σp) && all(σp .> 0)
+    Σ = jackknife_cov(unc)
+    np = 3*3 + 3 + 3 + 1 + 3
+    @test size(Σ) == (np, np) && Σ ≈ Σ' && rank(Σ) ≤ 7 && minimum(eigvals(Symmetric(Σ))) > -1e-10
+    @test diag(jackknife_cov(s -> vec(s.A), unc)) ≈ vec(jackknife_std(s -> s.A, unc)).^2
+
+    # Order selected automatically is used for all replicates
+    sysa, unca = subspaceid(d; uncertainty = Val(:jackknife), nblocks = 4)
+    @test all(r.nx == sysa.nx for r in unca.replicates)
+
+    # Other options
+    for kw in ((; W = :CVA), (; W = :IVM), (; W = :N4SID), (; zeroD = true), (; focus = :simulation), (; scaleU = false))
+        s, un = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5, kw...)
+        @test all(isfinite, jackknife_std(s -> vec(freqresp(s, w)), un))
+        @test all(norm(r.A - s.A) < 0.2norm(s.A) for r in un.replicates)
+    end
+    # Uniform weights give the same estimates as no weights
+    wls_test(A, y, w) = (Diagonal(sqrt.(w)) * A) \ (Diagonal(sqrt.(w)) * y)
+    _, unw = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5, Bestimator = wls_test, weights = ones(N))
+    _, un1 = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5)
+    @test all(r1.B ≈ r2.B for (r1, r2) in zip(unw.replicates, un1.replicates))
+
+    # Multiple inputs and outputs
+    G2 = ssrand(2, 2, 3, Ts = Ts, proper = true, stable = true)
+    u2 = randn(rng, 2, N)
+    d2 = iddata(lsim(G2, u2).y .+ 0.05 .* randn(rng, 2, N), u2, Ts)
+    s2, un2 = subspaceid(d2, 3; uncertainty = Val(:jackknife), nblocks = 6)
+    @test size(jackknife_std(s -> freqresp(s, w), un2)) == (2, 2, length(w))
+    @test size(jackknife_cov(un2), 1) == 9 + 6 + 6 + 4 + 6
+
+    # Errors
+    @test_throws ArgumentError subspaceid(d, 3; uncertainty = Val(:bootstrap))
+    @test_throws ArgumentError subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 1)
+    @test_throws ArgumentError subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 200)
+    @test_throws ArgumentError subspaceid(d[1:150], 3; uncertainty = Val(:jackknife), nblocks = 2)
+    df = iddata(rand(ComplexF64, 1, 50), rand(ComplexF64, 1, 50), range(0, pi/Ts, length = 50))
+    @test_throws ArgumentError subspaceid(df, Ts, 3; uncertainty = Val(:jackknife))
+
+    # Monte Carlo calibration: jackknife standard deviation compared with the standard deviation over noise realizations for a fixed input
+    M = 100
+    res = map(1:M) do i
+        r = MersenneTwister(100 + i)
+        di = iddata(lsim(G, u).y .+ 0.02 .* randn(r, 1, N), u, Ts)
+        si, ui = subspaceid(di, 3; uncertainty = Val(:jackknife), nblocks = 10)
+        f(s) = vec(real.(freqresp(s, w)))
+        f(si), jackknife_std(f, ui)
+    end
+    emp = vec(std(reduce(hcat, first.(res)), dims = 2))
+    pred = vec(sqrt.(mean(abs2, reduce(hcat, last.(res)), dims = 2)))
+    @test all(0.7 .< pred ./ emp .< 1.6)
+end

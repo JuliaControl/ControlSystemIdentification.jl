@@ -49,6 +49,7 @@ export AbstractPredictionStateSpace, PredictionStateSpace, N4SIDStateSpace,
     pem, newpem, structured_pem, prediction_error, prediction_error_filter, predictiondata, predict, simulate, noise_model, estimate_x0
 export LPVStateSpace, lpv_pem, lpv_warmstart
 export n4sid, subspaceid, era, okid, find_similarity_transform, schur_stab
+export SubspaceJackknife, jackknife_std, jackknife_cov, pole_std
 export getARXregressor,
     getARregressor,
     find_na,
