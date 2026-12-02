@@ -461,6 +461,11 @@ end
     @test all(norm(r.A - sys.A) < 0.1norm(sys.A) for r in unc.replicates)
     @test all(norm(r.C - sys.C) < 0.1norm(sys.C) for r in unc.replicates)
     @test all(r.nx == 3 for r in unc.replicates)
+    @test all(unc.aligned)
+    @test reduce(vcat, collect.(unc.blocks)) == 1:N # the blocks partition the record
+    # Noise covariances do not scale with the amount of data
+    @test 0.5 < sys.R[] / 0.05^2 < 2
+    @test all(0.8 < r.R[] / sys.R[] < 1.25 for r in unc.replicates)
 
     _, unct = subspaceid(d, 3; uncertainty = Val(true), nblocks = 8)
     @test all(r1.A == r2.A for (r1, r2) in zip(unc.replicates, unct.replicates))
@@ -490,6 +495,42 @@ end
     _, unw = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5, Bestimator = wls_test, weights = ones(N))
     _, un1 = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5)
     @test all(r1.B ≈ r2.B for (r1, r2) in zip(unw.replicates, un1.replicates))
+    wls_mat(A, y, Wm) = (size(Wm) == (length(y), length(y)) || error("weight size"); (sqrt(Wm) * A) \ (sqrt(Wm) * y)) # weight matrix
+    _, unm = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5, Bestimator = wls_mat, weights = Diagonal(ones(N)))
+    @test all(r1.B ≈ r2.B for (r1, r2) in zip(unm.replicates, un1.replicates))
+
+    # stable = false disables eigenvalue reflection
+    sun = subspaceid(d, 1; stable = false, Aestimator = (X, Y) -> fill(1.25, 1, 1))
+    @test sun.A[] ≈ 1.25
+    @test subspaceid(d, 1; Aestimator = (X, Y) -> fill(1.25, 1, 1)).A[] ≈ 0.8
+
+    # Pole matching minimizes the total distance
+    @test ControlSystemIdentification.match_poles(ComplexF64[0.26, 0.4], ComplexF64[0.2, 0.3]) == [0.26, 0.4]
+    for _ in 1:20
+        c = rand(rng, 5, 5)
+        a = ControlSystemIdentification.min_cost_assignment(c)
+        @test sort(a) == 1:5
+        best = minimum(sum(c[i, q[i]] for i in 1:5) for q in Iterators.product(ntuple(_ -> 1:5, 5)...) if allunique(q))
+        @test sum(c[i, a[i]] for i in 1:5) ≈ best
+    end
+
+    # Replicates whose observable subspace differs from that of the full-data model are detected
+    let rng = MersenneTwister(215)
+        ua = zeros(2, 308); ya = zeros(2, 308)
+        for block in 1:3, ch in 1:2
+            ts = (100(block-1) + 8 + 46(ch-1)) .+ (0:34)
+            gain = ch == 2 ? 2.0 : (block == 1 ? 6.0 : 0.2)
+            ua[ch, ts] .= gain .* randn(rng, length(ts))
+            ya[ch, ts .+ 1] .= ua[ch, ts] .+ 0.02randn(rng, length(ts))
+        end
+        da = iddata(ya, ua, 1.0)
+        for W in (:MOESP, :CVA)
+            sa, ua_ = (@test_logs (:warn,) subspaceid(da, 1; r = 4, nblocks = 3, uncertainty = Val(true), W))
+            @test !all(ua_.aligned)
+            @test all(r -> all(isfinite, r.B), ua_.replicates)
+            @test_throws ArgumentError jackknife_cov(ua_)
+        end
+    end
 
     # Multiple inputs and outputs
     G2 = ssrand(2, 2, 3, Ts = Ts, proper = true, stable = true)

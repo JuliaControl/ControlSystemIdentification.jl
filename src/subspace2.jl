@@ -47,7 +47,11 @@ function find_BD(A,K,C,U,Y,m, zeroD=false, estimator=\, weights=nothing, keep=no
         rows = repeat(keep, inner=p)
         φ = φ[rows, :]
         yv = yv[rows]
-        weights === nothing || (weights = weights[rows])
+        if weights isa AbstractMatrix # covariance-type weights, retain the principal submatrix
+            weights = weights[rows, rows]
+        elseif weights !== nothing
+            weights = weights[rows]
+        end
     end
     if weights === nothing
         BD = estimator(φ, yv)
@@ -213,7 +217,7 @@ The returned model is of type `N4SIDStateSpace` and contains the field `sys` wit
 - `nblocks`: The number of contiguous blocks of data used by the jackknife.
 
 # Uncertainty
-With `uncertainty = Val(:jackknife)`, the data matrices are partitioned into `nblocks` contiguous blocks of time instants, and the model is estimated `nblocks` additional times with one block left out (delete-one-block jackknife). The model order of these estimates is the order of `model`, also when `nx = :auto`. Since a state-space realization is determined only up to a change of state basis, each estimate is transformed to the state basis of `model` using its extended observability matrix. The jackknife standard deviation of any quantity computed from the model is obtained with [`jackknife_std`](@ref), for example
+With `uncertainty = Val(:jackknife)`, the record is partitioned into `nblocks` contiguous blocks of time instants, and the model is estimated `nblocks` additional times with one block left out (delete-one-block jackknife). Leaving out a block removes the columns of the data matrices that start in the block, and the samples in the block from the regression for `B` and `D`. With `focus = :prediction`, the outputs in a left-out block still enter the predictor that forms the regressors of later samples. The model order of these estimates is the order of `model`, also when `nx = :auto`. Since a state-space realization is determined only up to a change of state basis, each estimate is transformed to the state basis of `model` using its extended observability matrix. The jackknife standard deviation of any quantity computed from the model is obtained with [`jackknife_std`](@ref), for example
 ```julia
 model, unc = subspaceid(d, 4; uncertainty = Val(:jackknife))
 w = exp10.(range(-2, log10(pi), length = 200))
@@ -221,7 +225,7 @@ w = exp10.(range(-2, log10(pi), length = 200))
 σp = pole_std(model, unc) # standard deviation of the poles, ordered as poles(model)
 Σθ = jackknife_cov(unc) # covariance of the model parameters
 ```
-The variance estimate assumes that the blocks are approximately independent, which requires blocks that are long compared with the horizons `r`, `s1`, `s2` and with the time constants of the system and the noise model. The quantity of interest is assumed to depend smoothly on the data. Eigenvalue reflection of unstable estimates of `A` and estimation of an order close to rank deficiency violate this assumption. The jackknife covariance of a parameter vector has rank at most `nblocks - 1`.
+The variance estimate assumes that the blocks are approximately independent, which requires blocks that are long compared with the horizons `r`, `s1`, `s2` and with the time constants of the system and the noise model. The quantity of interest is assumed to depend smoothly on the data. This assumption is violated when an eigenvalue of the estimated `A` crosses the unit circle with `stable = true` (eigenvalue reflection), and when the model order is close to the number of modes that the data determines, in which case the observable subspaces of the replicates may differ (see `unc.aligned`). The jackknife variance is an approximation whose accuracy is not guaranteed; in simulation studies it was both close to and larger than the variance over noise realizations, see the documentation. The jackknife covariance of a parameter vector has rank at most `nblocks - 1`.
 
 # Extended help
 A more accurate prediciton model can sometimes be obtained using [`newpem`](@ref), which is also unbiased for closed-loop data (`subspaceid` is biased for closed-loop data, see example in the docs). The prediction-error method is iterative and generally more expensive than `subspaceid`, and uses this function (by default) to form the initial guess for the optimization.
@@ -289,7 +293,7 @@ function subspaceid(
     if UM !== false
         blocks = jackknife_blocks(N, nblocks, r, s1, s2, size(U, 1) + size(Φ, 1) + size(Y, 1))
     end
-    est = subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd, Aestimator, verbose)
+    est = subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd, Aestimator, stable, verbose)
     (; A, C, K, n) = est
 
     # 4. Estimate B, D, x0 by linear regression
@@ -304,22 +308,43 @@ function subspaceid(
     UM === false && return sys
 
     Or = est.Or[:, 1:n]
-    replicates = map(blocks) do blk
+    # The regression for B, D uses all samples 1:t, the samples before the first and after the last Hankel column start are assigned to the first and last block
+    sampleblocks = [blk .+ (t0 - 1) for blk in blocks]
+    sampleblocks[1] = 1:last(sampleblocks[1])
+    sampleblocks[end] = first(sampleblocks[end]):t
+    results = map(blocks, sampleblocks) do blk, sblk
         keepcols = trues(N)
         keepcols[blk] .= false
-        e = subspace_core(U[:, keepcols], Φ[:, keepcols], Y[:, keepcols], n, p, m, r, s1, s2, W, svd, Aestimator, false)
+        e = subspace_core(U[:, keepcols], Φ[:, keepcols], Y[:, keepcols], n, p, m, r, s1, s2, W, svd, Aestimator, stable, false)
         keepsamples = trues(t)
-        keepsamples[blk .+ (t0 - 1)] .= false
+        keepsamples[sblk] .= false
         Bb, Db, _ = find_BD(e.A, (focus === :prediction)*e.K, e.C, transpose(u), transpose(y), m, zeroD, Bestimator, weights, keepsamples)
         if scaleU
             Bb ./= CU
             Db ./= CU
         end
-        T = e.Or[:, 1:n] \ Or # change of basis to the state basis of the full-data estimate
-        Ti = inv(T)
-        PredictionStateSpace(ss(Ti*e.A*T, Ti*Bb, e.C*T, Db, data.Ts), Ti*e.K, Ti*e.Q*Ti', e.R, Ti*e.S)
+        Orb = e.Or[:, 1:n]
+        aligned = subspace_cosine(Orb, Or) ≥ 0.5
+        if aligned
+            T = Orb \ Or # change of basis to the state basis of the full-data estimate
+            Ti = inv(T)
+            rep = PredictionStateSpace(ss(Ti*e.A*T, Ti*Bb, e.C*T, Db, data.Ts), Ti*e.K, Ti*e.Q*Ti', e.R, Ti*e.S)
+        else
+            rep = PredictionStateSpace(ss(e.A, Bb, e.C, Db, data.Ts), e.K, Matrix(e.Q), e.R, e.S)
+        end
+        rep, aligned
     end
-    sys, SubspaceJackknife(replicates, [blk .+ (t0 - 1) for blk in blocks])
+    aligned = collect(Bool, last.(results))
+    all(aligned) || @warn "The observable subspace of $(count(!, aligned)) of $(length(aligned)) jackknife replicates differs substantially from that of the full-data model. These replicates are not transformed to the state basis of the full-data model, and quantities that depend on the state basis (jackknife_cov(unc), entries of A, B, C, K) are not meaningful. A lower model order or more data may be required."
+    sys, SubspaceJackknife(first.(results), sampleblocks, aligned)
+end
+
+# Smallest cosine of the principal angles between the column spaces of X and Y
+function subspace_cosine(X, Y)
+    n = size(X, 2)
+    QX = Matrix(qr(X).Q)[:, 1:n]
+    QY = Matrix(qr(Y).Q)[:, 1:n]
+    minimum(svdvals(QX' * QY))
 end
 
 """
@@ -329,13 +354,15 @@ Delete-one-block jackknife estimates returned by [`subspaceid`](@ref) with `unce
 
 # Fields:
 - `replicates`: One [`PredictionStateSpace`](@ref) per block, estimated with that block of data left out and expressed in the state basis of the full-data model.
-- `blocks`: The sample indices of the data matrices' columns that were left out for each replicate. A column at sample index `t` contains the outputs and inputs at times `t, …, t+r-1` and the past data at times `t-max(s1,s2), …, t-1`.
+- `blocks`: The sample indices left out for each replicate. They partition the record. The columns of the data matrices whose first future sample lies in a block are left out of the estimation of `A`, `C` and `K`, and the samples in the block are left out of the regression for `B` and `D`. A column with first future sample `t` contains the outputs and inputs at times `t, …, t+r-1` and the past data at times `t-max(s1,s2), …, t-1`, so samples near the boundaries of a block also enter retained columns.
+- `aligned`: `aligned[k]` is `true` if replicate `k` is expressed in the state basis of the full-data model. A replicate is not transformed if the smallest cosine of the principal angles between its estimated observable subspace and that of the full-data model is below 0.5, in which case it is expressed in its own state basis.
 
 See [`jackknife_std`](@ref), [`jackknife_cov`](@ref) and [`pole_std`](@ref).
 """
 struct SubspaceJackknife{RT}
     replicates::Vector{RT}
     blocks::Vector{UnitRange{Int}}
+    aligned::Vector{Bool}
 end
 
 function Base.show(io::IO, unc::SubspaceJackknife)
@@ -349,7 +376,7 @@ Jackknife standard deviation of `f(model)`, where `f` maps a state-space model t
 ```math
 σ^2 = \\frac{K-1}{K} \\sum_{k=1}^{K} |f_k - \\bar f|^2
 ```
-elementwise, where ``K`` is the number of replicates and ``\\bar f`` their mean. For complex values, ``σ^2`` is the sum of the variances of the real and imaginary parts. Quantities that depend on the state basis, such as individual entries of `A`, are expressed in the state basis of the full-data model.
+elementwise, where ``K`` is the number of replicates and ``\\bar f`` their mean. For complex values, ``σ^2`` is the sum of the variances of the real and imaginary parts. Quantities that depend on the state basis, such as individual entries of `A`, are expressed in the state basis of the full-data model, provided that `all(unc.aligned)`. The scaling assumes blocks of equal length; the block lengths differ by at most one sample.
 """
 function jackknife_std(f, unc::SubspaceJackknife)
     vals = map(f, unc.replicates)
@@ -370,14 +397,17 @@ function jackknife_cov(f, unc::SubspaceJackknife)
     μ = sum(vals) / K
     (K - 1) / K * sum(v -> (v - μ) * (v - μ)', vals)
 end
-jackknife_cov(unc::SubspaceJackknife) = jackknife_cov(statespace_parameters, unc)
+function jackknife_cov(unc::SubspaceJackknife)
+    all(unc.aligned) || throw(ArgumentError("Not all jackknife replicates are expressed in the state basis of the full-data model (see unc.aligned), so the parameter covariance is not defined."))
+    jackknife_cov(statespace_parameters, unc)
+end
 
 statespace_parameters(sys) = [vec(sys.A); vec(sys.B); vec(sys.C); vec(sys.D); vec(sys.K)]
 
 """
     σ = pole_std(model, unc::SubspaceJackknife)
 
-Jackknife standard deviation of the poles of `model`, ordered as `poles(model)`. The poles of each replicate are assigned to the poles of `model` in order of increasing distance. For a complex pole, `σ` is the square root of the sum of the variances of the real and imaginary parts.
+Jackknife standard deviation of the poles of `model`, ordered as `poles(model)`. The poles of each replicate are assigned to the poles of `model` by the assignment that minimizes the sum of the distances. For a complex pole, `σ` is the square root of the sum of the variances of the real and imaginary parts. For repeated poles, or poles whose distance is comparable to their standard deviation, the assignment is ambiguous and the result is not reliable.
 """
 function pole_std(model, unc::SubspaceJackknife)
     p0 = complex.(poles(model))
@@ -385,16 +415,66 @@ function pole_std(model, unc::SubspaceJackknife)
 end
 
 function match_poles(p, p0)
-    n = length(p0)
-    dist = abs.(p0 .- transpose(p))
-    out = similar(p, n)
-    for _ in 1:n
-        i, j = Tuple(argmin(dist))
-        out[i] = p[j]
-        dist[i, :] .= Inf
-        dist[:, j] .= Inf
+    assignment = min_cost_assignment(abs.(p0 .- transpose(p)))
+    p[assignment]
+end
+
+"""
+    assignment = min_cost_assignment(cost)
+
+Solve the linear assignment problem for the square matrix `cost` with the Hungarian algorithm, row `i` is assigned to column `assignment[i]`.
+"""
+function min_cost_assignment(cost::AbstractMatrix{T}) where T
+    n = size(cost, 1)
+    size(cost, 2) == n || throw(ArgumentError("The cost matrix must be square"))
+    u = zeros(T, n + 1)
+    v = zeros(T, n + 1)
+    match = zeros(Int, n + 1) # match[j] is the row assigned to column j, index n+1 is an auxiliary column
+    way = zeros(Int, n + 1)
+    for i in 1:n
+        match[n+1] = i
+        j0 = n + 1
+        minv = fill(typemax(T), n + 1)
+        used = falses(n + 1)
+        while true
+            used[j0] = true
+            i0 = match[j0]
+            δ = typemax(T)
+            j1 = 0
+            for j in 1:n
+                used[j] && continue
+                c = cost[i0, j] - u[i0] - v[j]
+                if c < minv[j]
+                    minv[j] = c
+                    way[j] = j0
+                end
+                if minv[j] < δ
+                    δ = minv[j]
+                    j1 = j
+                end
+            end
+            for j in 1:n+1
+                if used[j]
+                    u[match[j]] += δ
+                    v[j] -= δ
+                else
+                    minv[j] -= δ
+                end
+            end
+            j0 = j1
+            match[j0] == 0 && break
+        end
+        while j0 != n + 1
+            j1 = way[j0]
+            match[j0] = match[j1]
+            j0 = j1
+        end
     end
-    out
+    assignment = zeros(Int, n)
+    for j in 1:n
+        assignment[match[j]] = j
+    end
+    assignment
 end
 
 function jackknife_blocks(N, nblocks, r, s1, s2, nrows)
@@ -408,11 +488,11 @@ function jackknife_blocks(N, nblocks, r, s1, s2, nrows)
 end
 
 """
-    subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd, Aestimator, verbose)
+    subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd, Aestimator, stable, verbose)
 
 Estimate `A`, `C`, the extended observability matrix `Or` and the Kalman-filter quantities from the data matrices of [`subspaceid`](@ref). The columns of `U`, `Φ` and `Y` correspond to time instants, so that a subset of the columns gives the estimate from a subset of the data.
 """
-function subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd::F1, Aestimator::F2, verbose) where {F1,F2}
+function subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd::F1, Aestimator::F2, stable, verbose) where {F1,F2}
     N = size(Y, 2)
     s = size(Φ, 1)
     UΦY = [U; Φ; Y]
@@ -492,12 +572,12 @@ function subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd::F1, Aestimator::F2
 
     C = Or[1:p, 1:n]
     A = Aestimator(Or[1:p*(r-1), 1:n] , Or[p+1:p*r, 1:n])
-    if !all(e->abs(e)<=1, eigvals(A))
+    if stable && !all(e->abs(e)<=1, eigvals(A))
         verbose && @info "A matrix unstable, stabilizing by reflection"
         A = reflectd(A)
     end
 
-    P, K, Qc, Rc, Sc = find_PK(L1,L2,Or,n,p,m,r,s1,s2,A,C)
+    P, K, Qc, Rc, Sc = find_PK(L1,L2,Or,n,p,m,r,s1,s2,A,C,N)
     # 5. If noise model, form Xh from (10.123) and estimate noise contributions using (10.124)
     # Yh,Xh = let
     #     # if W === :N4SID
@@ -668,7 +748,7 @@ function subspaceid(
 end
 
 
-function find_PK(L1,L2,Or,n,p,m,r,s1,s2,A,C)
+function find_PK(L1,L2,Or,n,p,m,r,s1,s2,A,C,N)
     X1 = L2[p+1:r*p, 1:m*(s2+r)+p*s1+p]
     X2 = [L2[1:r*p,1:m*(s2+r)+p*s1] zeros(r*p,p)]
     vl = [Or[1:(r-1)*p, 1:n]\X1; L2[1:p, 1:m*(s2+r)+p*s1+p]]
@@ -676,7 +756,7 @@ function find_PK(L1,L2,Or,n,p,m,r,s1,s2,A,C)
     
     K0 = vl*pinv(hl)
     W = (vl - K0*hl)*(vl-K0*hl)'
-    W ./= (length(vl) - length(K0))
+    W ./= N # the residual cross product sums over the N columns of the data matrices
     
     Q = W[1:n,1:n] |> Hermitian
     S = W[1:n,n+1:n+p]
