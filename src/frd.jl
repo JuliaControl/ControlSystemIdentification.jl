@@ -206,7 +206,7 @@ Both `H` and `N` are of type `FRD` (frequency-response data).
 
 - `σ` determines the width of the Gaussian window applied to the estimated correlation functions before FFT. A larger `σ` implies less smoothing.
 - `H` = Syu/Suu             Process transfer function
-- `N` = Sy - |Syu|²/Suu     Estimated Noise PSD (also an estimate of the variance of ``H``). Note that a PSD is related to the "noise model" ``N_m`` used in the system identification literature as ``N_{psd} = N_m^* N_m``. The magnitude curve of the noise model can be visualized by plotting `√(N)`.
+- `N` = Sy - |Syu|²/Suu     Estimated Noise PSD (also an estimate of the variance of ``H``). Note that a PSD is related to the "noise model" ``N_m`` used in the system identification literature as ``N_{psd} = N_m^* N_m``. The magnitude curve of the noise model can be visualized by plotting `√(N)`. `N` is a two-sided spectral density per sample, i.e., white noise of variance ``σ_n^2`` gives ``N ≈ σ_n^2``. With `method = :welch`, the spectral sums are normalized by the number of windows times the energy ``\\sum_t w_t^2`` of the window function ``w``. Negative values of the residual spectrum, caused by rounding errors, are replaced by zero.
 - `method`: `:welch` or `:corr`. `:welch` uses the Welch method to estimate the power spectral density, while `:corr` (default) uses the Correlogram approach. If `method = :welch`, the additional keyword arguments `n`, `noverlap` and `window` determine the number of samples per segment (default 10% of data), the number of samples to overlap between segments (default 50%), and the window function to use (default `hamming`), respectively.
 - `uncertainty`: `Val(false)` (default) or `Val(true)`. If `Val(true)`, a third return value `σH` is returned, an `FRD` containing the jackknife estimate of the standard deviation of the complex-valued estimate `H` at each frequency, i.e., ``σ_H = \\sqrt{\\operatorname{Var}(\\operatorname{Re} H) + \\operatorname{Var}(\\operatorname{Im} H)}``. Requires `method = :welch`, see Extended help.
 
@@ -218,6 +218,7 @@ This estimation method is unbiased if the input ``u`` is uncorrelated with the n
 The uncertainty estimate is computed with a delete-one jackknife over the Welch windows: with ``K`` windows, ``K`` estimates ``H_{(k)}`` are formed from the spectral sums with the contribution of window ``k`` removed, and the variance is estimated as ``\\frac{K-1}{K} \\sum_k |H_{(k)} - \\bar H|^2``, where ``\\bar H`` is the mean of the ``H_{(k)}``. The estimate assumes that the windows are independent. Overlapping windows are correlated, the jackknife estimate is thus approximate and tends to underestimate the variance slightly for the default overlap of 50%. At least two windows are required, and the estimate is more reliable the more windows are used. The jackknife estimate does not account for bias, such as the bias caused by spectral leakage or by noise that is correlated with the input.
 """
 function tfest(d::AbstractIdData, σ::Real = 0.05; method = :corr, n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, uncertainty::Val{U} = Val(false)) where U
+    check_time_domain(d)
     d.nu == 1 || error("Cannot perform tfest on multiple-input data. Consider using time-domain estimation or statespace estimation.")
     U && check_uncertainty_method(method)
     if d.ny > 1
@@ -225,14 +226,15 @@ function tfest(d::AbstractIdData, σ::Real = 0.05; method = :corr, n = length(d)
     end
     y, u, h = vec(output(d)), vec(input(d)), sampletime(d)
     if U
-        return spectra2tfest_jackknife(wcfft_windows([y], [u]; n, noverlap, window)..., h, length(y))
+        return spectra2tfest_jackknife(wcfft_windows([y], [u]; n, noverlap, window)..., h)
     end
     if method === :welch
-        Syy, Suu, Syu = wcfft(y, u, n = n, noverlap = noverlap, window = window)
+        Syy, Suu, Syu, L = wcfft(y, u, n = n, noverlap = noverlap, window = window)
     elseif method === :corr
         Syy, Suu, Syu = fft_corr(y, u, σ)
+        L = length(y)
     else error("Unknown method $method") end
-    return spectra2tfest(Syy, Suu, Syu, h, length(y))
+    return spectra2tfest(Syy, Suu, Syu, h, L)
 end
 
 """
@@ -243,7 +245,7 @@ Estimate a transfer function using the Welch method, pooled over several data se
 
 Every Welch window lies within a single segment. The cross- and auto-spectral sums are accumulated over the windows of all segments before `H` and `N` are formed, so that the result equals the Welch estimate over the union of the windows of all segments, rather than an average of per-segment estimates. A segment shorter than `n` contains no window and does not contribute. With a single segment, the result equals that of `tfest(ds[1]; method = :welch, n, noverlap, window)`.
 
-The keyword arguments `n`, `noverlap` and `window` have the same meaning as for `tfest(d; method = :welch)`. The noise spectrum `N` is normalized by the total number of samples in the contributing segments. Only `method = :welch` is supported for multiple segments.
+The keyword arguments `n`, `noverlap` and `window` have the same meaning as for `tfest(d; method = :welch)`. The noise spectrum `N` is normalized by the number of windows times the energy ``\\sum_t w_t^2`` of the window function ``w``. Only `method = :welch` is supported for multiple segments.
 
 If `uncertainty = Val(true)`, the jackknife estimate `σH` of the standard deviation of `H` is returned as well, computed by deleting one window at a time among the windows of all segments, see `tfest(d::AbstractIdData)`.
 
@@ -257,27 +259,31 @@ function tfest(ds::AbstractVector{<:AbstractIdData}; method = :welch, n = minimu
     end
     ys = [vec(output(d)) for d in ds]
     us = [vec(input(d)) for d in ds]
-    L = sum(length(y) for y in ys if length(y) >= n; init = 0)
     if U
-        return spectra2tfest_jackknife(wcfft_windows(ys, us; n, noverlap, window)..., h, L)
+        return spectra2tfest_jackknife(wcfft_windows(ys, us; n, noverlap, window)..., h)
     end
-    Syy, Suu, Syu = wcfft(ys, us; n, noverlap, window)
+    Syy, Suu, Syu, L = wcfft(ys, us; n, noverlap, window)
     return spectra2tfest(Syy, Suu, Syu, h, L)
 end
 
+"""
+    H, N = spectra2tfest(Syy, Suu, Syu, h, L)
+
+Form the transfer-function estimate `H` and the noise spectrum `N` from the spectral sums, where `L` is the normalization of the sums (the number of samples for the correlogram method, the number of windows times the window energy for the Welch method). Negative values of the residual spectrum, which arise from rounding errors (or, for the correlogram method, from the lag window), are replaced by zero.
+"""
 function spectra2tfest(Syy, Suu, Syu, h, L)
     w = freqvec(h, Syu)
     H = FRD(w, Syu ./ Suu)
-    N = FRD(w, real.(Syy .- abs2.(Syu) ./ Suu) ./ L)
+    N = FRD(w, max.(real.(Syy .- abs2.(Syu) ./ Suu), 0) ./ L)
     return H, N
 end
 
 """
-    H, N, σH = spectra2tfest_jackknife(Pyy, Puu, Pyu, h, L)
+    H, N, σH = spectra2tfest_jackknife(Pyy, Puu, Pyu, L, h)
 
-Form `H` and `N` from the per-window periodograms `Pyy, Puu, Pyu` (frequency × window, see [`wcfft_windows`](@ref)), together with the delete-one jackknife estimate `σH` of the standard deviation of `H`.
+Form `H` and `N` from the per-window periodograms `Pyy, Puu, Pyu` (frequency × window) and the normalization `L`, see [`wcfft_windows`](@ref), together with the delete-one jackknife estimate `σH` of the standard deviation of `H`.
 """
-function spectra2tfest_jackknife(Pyy, Puu, Pyu, h, L)
+function spectra2tfest_jackknife(Pyy, Puu, Pyu, L, h)
     Syy, Suu, Syu = vec(sum(Pyy, dims = 2)), vec(sum(Puu, dims = 2)), vec(sum(Pyu, dims = 2))
     H, N = spectra2tfest(Syy, Suu, Syu, h, L)
     σH = jackknife_std(leave_one_out(Pyu) ./ leave_one_out(Puu))
@@ -334,12 +340,21 @@ function stack_outputs(HNs, ::Val{M}) where M
 end
 
 """
+    check_time_domain(d)
+
+Throw an `ArgumentError` if `d` is not time-domain input-output data. Spectral estimation treats the samples of `d` as a time series, which does not apply to frequency-domain data.
+"""
+check_time_domain(d::InputOutputFreqData) = throw(ArgumentError("Spectral estimation requires time-domain data, but frequency-domain data of type InputOutputFreqData was given. Frequency-response data can be represented as an FRD, see `FRD`."))
+check_time_domain(d::AbstractIdData) = nothing
+
+"""
     h, ny = check_segments(ds)
 
-Verify that the data segments `ds` are non-empty, single-input, and share the sample time and the number of outputs. Returns the common sample time and number of outputs.
+Verify that the data segments `ds` are non-empty, time-domain, single-input, and share the sample time and the number of outputs. Returns the common sample time and number of outputs.
 """
 function check_segments(ds::AbstractVector{<:AbstractIdData})
     isempty(ds) && throw(ArgumentError("At least one data segment is required"))
+    foreach(check_time_domain, ds)
     allequal(sampletime(d) for d in ds) || throw(ArgumentError("All data segments must have the same sample time"))
     allequal(noutputs(d) for d in ds) || throw(ArgumentError("All data segments must have the same number of outputs"))
     all(ninputs(d) == 1 for d in ds) || throw(ArgumentError("Spectral estimation with multiple data segments only supports single-input data"))
@@ -380,6 +395,7 @@ For the signal model ``y = Gu + v``, ``κ²`` is defined as
 from which it is obvious that ``0 ≤ κ² ≤ 1`` and that κ² is close to 1 if the noise energy ``S_{vv}`` is small compared to the output energy due to the input ``S_{uu}|G(iω)|^2``.
 """
 function coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, method=:welch, σ = 0.05, uncertainty::Val{U} = Val(false)) where U
+    check_time_domain(d)
     noutputs(d) == 1 || throw(ArgumentError("coherence only supports a single output. Index the data object like `d[i,:]` to obtain the `i`:th output."))
     U && check_uncertainty_method(method)
     if ninputs(d) > 1
@@ -423,24 +439,31 @@ function coherence(ds::AbstractVector{<:AbstractIdData}; method = :welch, n = mi
 end
 
 function spectra2coherence(Syy, Suu, Syu, h)
-    k = @. abs2(Syu) / (Suu * Syy)
+    k = coherence_value.(Syy, Suu, Syu)
     FRD(freqvec(h, k), k)
 end
 
-function spectra2coherence_jackknife(Pyy, Puu, Pyu, h)
+"""
+    κ² = coherence_value(Syy, Suu, Syu)
+
+Squared coherence at one frequency, bounded to ``[0, 1]``. Values outside this interval arise from rounding errors, or, for the correlogram method, from the lag window.
+"""
+coherence_value(Syy, Suu, Syu) = clamp(abs2(Syu) / (Suu * Syy), 0, 1)
+
+function spectra2coherence_jackknife(Pyy, Puu, Pyu, L, h)
     Syy, Suu, Syu = vec(sum(Pyy, dims = 2)), vec(sum(Puu, dims = 2)), vec(sum(Pyu, dims = 2))
     # With a single retained window, every delete-one coherence equals one
     check_window_count(size(Pyu, 2), 3)
     κ = spectra2coherence(Syy, Suu, Syu, h)
-    σκ = jackknife_std(@. abs2($leave_one_out(Pyu)) / ($leave_one_out(Puu) * $leave_one_out(Pyy)))
+    σκ = jackknife_std(coherence_value.(leave_one_out(Pyy), leave_one_out(Puu), leave_one_out(Pyu)))
     return κ, FRD(κ.w, σκ)
 end
 
 """
-    Syy, Suu, Syu = wcfft(y, u; n = length(y) ÷ 10, noverlap = n ÷ 2, window = hamming)
-    Syy, Suu, Syu = wcfft(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n, noverlap, window)
+    Syy, Suu, Syu, L = wcfft(y, u; n = length(y) ÷ 10, noverlap = n ÷ 2, window = hamming)
+    Syy, Suu, Syu, L = wcfft(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n, noverlap, window)
 
-Sums of the windowed periodograms (Welch method) of the output `y` and input `u`: the auto-spectral sums `Syy`, `Suu` and the cross-spectral sum `Syu`, over the non-negative frequency bins. The sums are not normalized by the number of windows.
+Sums of the windowed periodograms (Welch method) of the output `y` and input `u`: the auto-spectral sums `Syy`, `Suu` and the cross-spectral sum `Syu`, over the non-negative frequency bins. The sums are not normalized; `L` is the number of windows times the energy ``\\sum_t w_t^2`` of the window function ``w``, such that `Syy ./ L` is an estimate of the (two-sided) power spectral density of `y` per sample.
 
 If vectors of signal segments `ys, us` are given, the sums are accumulated over the windows of all segments, with every window lying within a single segment. A segment shorter than `n` contributes no window.
 
@@ -454,36 +477,36 @@ function wcfft(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:Abstra
     Syy = zeros(nf)
     Suu = zeros(nf)
     Syu = zeros(ComplexF64, nf)
-    foreach_window(ys, us; n, noverlap, window) do xy, xu
+    L = foreach_window(ys, us; n, noverlap, window) do xy, xu
         @. Syu += xy * conj(xu)
         @. Syy += abs2(xy)
         @. Suu += abs2(xu)
     end
-    Syy, Suu, Syu
+    Syy, Suu, Syu, L
 end
 
 """
-    Pyy, Puu, Pyu = wcfft_windows(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n, noverlap, window)
+    Pyy, Puu, Pyu, L = wcfft_windows(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n, noverlap, window)
 
-Windowed periodograms of the individual Welch windows of the signal segments `ys, us`, as matrices of size (number of frequency bins) × (number of windows). The row sums equal the sums returned by [`wcfft`](@ref).
+Windowed periodograms of the individual Welch windows of the signal segments `ys, us`, as matrices of size (number of frequency bins) × (number of windows). The row sums and the normalization `L` equal those returned by [`wcfft`](@ref).
 """
 function wcfft_windows(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n = minimum(length, ys) ÷ 10, noverlap = n ÷ 2, window = hamming)
     Pyy = Vector{Vector{Float64}}()
     Puu = Vector{Vector{Float64}}()
     Pyu = Vector{Vector{ComplexF64}}()
-    foreach_window(ys, us; n, noverlap, window) do xy, xu
+    L = foreach_window(ys, us; n, noverlap, window) do xy, xu
         # The products are formed in the precision of the transforms, as in wcfft
         push!(Pyy, abs2.(xy))
         push!(Puu, abs2.(xu))
         push!(Pyu, xy .* conj.(xu))
     end
-    reduce(hcat, Pyy), reduce(hcat, Puu), reduce(hcat, Pyu)
+    reduce(hcat, Pyy), reduce(hcat, Puu), reduce(hcat, Pyu), L
 end
 
 """
-    foreach_window(f, ys, us; n, noverlap, window)
+    L = foreach_window(f, ys, us; n, noverlap, window)
 
-Call `f(xy, xu)` with the discrete Fourier transforms (non-negative frequencies) of every windowed segment of length `n` of the output and input signals, for the windows of all signal segments in `ys, us`. Every window lies within a single segment, and a segment shorter than `n` contributes no window.
+Call `f(xy, xu)` with the discrete Fourier transforms (non-negative frequencies) of every windowed segment of length `n` of the output and input signals, for the windows of all signal segments in `ys, us`. Every window lies within a single segment, and a segment shorter than `n` contributes no window. Returns the number of windows times the energy ``\\sum_t w_t^2`` of the window function.
 """
 function foreach_window(f, ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n, noverlap, window)
     length(ys) == length(us) || throw(DimensionMismatch("The numbers of output and input segments differ"))
@@ -501,7 +524,7 @@ function foreach_window(f, ys::AbstractVector{<:AbstractVector}, us::AbstractVec
         nwin += length(uw)
     end
     nwin > 0 || throw(ArgumentError("No data segment is at least as long as the window length n = $n"))
-    nothing
+    nwin * norm2
 end
 
 function multiple_coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, σ = 0.05, uncertainty::Val{U} = Val(false)) where U

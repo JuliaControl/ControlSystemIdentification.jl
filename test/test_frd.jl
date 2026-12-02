@@ -225,7 +225,9 @@ littlefrd = FRD([1, 2], [im, 2*im])
     @test Ryu ≈ Syu
     H, N = tfest(ds; kw...)
     @test H.r ≈ Syu ./ Suu
-    @test N.r ≈ (Syy .- abs2.(Syu) ./ Suu) ./ sum(lengths[1:end-1])
+    win = DSP.hanning(nw)
+    nwin = sum(length(1:nw÷2:N-nw+1) for N in lengths[1:end-1])
+    @test N.r ≈ (Syy .- abs2.(Syu) ./ Suu) ./ (nwin * sum(abs2, win))
     @test coherence(ds; kw...).r ≈ abs2.(Syu) ./ (Suu .* Syy)
 
     # A known transfer function is recovered from several noisy segments
@@ -371,4 +373,52 @@ end
     @test_throws ArgumentError tfest(d; uncertainty = Val(true)) # default method = :corr
     @test_throws ArgumentError coherence(d; method = :corr, uncertainty = Val(true))
     @test_throws ArgumentError tfest(d; method = :welch, uncertainty = Val(true), n = 4000) # a single window
+end
+
+@testset "Normalization and range of Welch spectral estimates" begin
+    @info "Testing normalization and range of Welch spectral estimates"
+    Random.seed!(0)
+    G = tf([1, 0.5], [1, -0.9, 0.5], 1)
+    σn = 0.3
+    T = 20000
+    u = randn(1, T)
+    d = iddata(lsim(G, u)[1] .+ σn .* randn(1, T), u, 1)
+
+    # White noise of variance σn² gives a noise spectrum close to σn² for every window function
+    inner(N) = N.r[2:end-1]
+    dv = iddata(σn .* randn(1, T), u, 1)
+    for kw in ((; n = 256), (; n = 256, window = nothing), (; n = 256, noverlap = 0, window = DSP.hanning))
+        _, N = tfest(dv; method = :welch, kw...)
+        @test mean(inner(N)) ≈ σn^2 rtol = 0.05
+        _, Nv = tfest([dv[1:10000], dv[10001:end]]; kw...)
+        @test mean(inner(Nv)) ≈ σn^2 rtol = 0.05
+    end
+    # The same holds with a dynamic system if the window function suppresses leakage
+    _, N = tfest(d; method = :welch, n = 256)
+    @test mean(inner(N)) ≈ σn^2 rtol = 0.1
+    # The correlogram method has the same units, its estimate is biased low by the smoothing of the lag window
+    _, Nc = tfest(d; method = :corr)
+    @test mean(inner(Nc)) ≈ σn^2 rtol = 0.25
+
+    # Samples outside every window do not affect the noise spectrum
+    nw = 256
+    kw = (; n = nw, noverlap = 0, window = nothing)
+    dsl = [d[1:2nw-1], d[2nw+1:4nw-1]] # each segment contains one window and nw - 1 unused samples
+    @test tfest([d[1:nw], d[2nw+1:3nw]]; kw...)[2].r ≈ tfest(dsl; kw...)[2].r
+
+    # A single window gives a non-negative noise spectrum and a coherence in [0, 1]
+    _, N1 = tfest(d[1:nw]; method = :welch, n = nw)
+    @test all(≥(0), N1.r)
+    @test_nowarn sqrt(N1)
+    κ1 = coherence(d[1:nw]; n = nw)
+    @test all(k -> 0 ≤ k ≤ 1, κ1.r)
+    @test all(k -> 0 ≤ k ≤ 1, coherence(d; method = :corr).r)
+
+    # Frequency-domain data are rejected
+    df = iddata(randn(1, 100), randn(1, 100), range(0, π, length = 100))
+    @test_throws ArgumentError tfest(df; method = :welch, n = 20)
+    @test_throws ArgumentError tfest(df)
+    @test_throws ArgumentError coherence(df; n = 20)
+    @test_throws ArgumentError tfest([df]; n = 20)
+    @test_throws ArgumentError coherence([df]; n = 20)
 end
