@@ -370,7 +370,7 @@ end
     @test_throws ArgumentError coherence(d; uncertainty = Val(true), n = 2000, noverlap = 0) # two windows
     @test coherence(dmi; uncertainty = Val(true), n = 1000, noverlap = 0) isa Tuple # two inputs: four windows suffice, three do not
     @test_throws ArgumentError coherence(dmi; uncertainty = Val(true), n = 1300, noverlap = 0)
-    @test_throws ArgumentError tfest(d; uncertainty = Val(true)) # default method = :corr
+    @test_throws ArgumentError tfest(d; uncertainty = Val(true)) # default method = :corr, jackknife requires :welch
     @test_throws ArgumentError coherence(d; method = :corr, uncertainty = Val(true))
     @test_throws ArgumentError tfest(d; method = :welch, uncertainty = Val(true), n = 4000) # a single window
 end
@@ -421,4 +421,87 @@ end
     @test_throws ArgumentError coherence(df; n = 20)
     @test_throws ArgumentError tfest([df]; n = 20)
     @test_throws ArgumentError coherence([df]; n = 20)
+end
+
+@testset "Analytic uncertainty of tfest and coherence" begin
+    @info "Testing analytic uncertainty of tfest and coherence"
+    Random.seed!(0)
+    G = tf([1, 0.5], [1, -0.9, 0.5], 1)
+    T = 4000
+    function simulate_data(N, σn)
+        u = randn(1, N)
+        iddata(lsim(G, u)[1] .+ σn .* randn(1, N), u, 1)
+    end
+    d = simulate_data(T, 1.0)
+    kw = (; n = 256, window = DSP.hanning)
+
+    # The estimates are unaffected by the uncertainty option
+    H0, N0 = tfest(d; method = :welch, kw...)
+    H, N, σH = tfest(d; method = :welch, uncertainty = Val(:analytic), kw...)
+    @test H.r ≈ H0.r
+    @test N.r ≈ N0.r
+    @test σH.w == H.w
+    @test all(≥(0), σH.r)
+    κ, σκ = coherence(d; uncertainty = Val(:analytic), kw...)
+    @test κ.r ≈ coherence(d; kw...).r
+    @test all(≥(0), σκ.r)
+    Hc, Nc, σHc = tfest(d; uncertainty = Val(:analytic)) # method = :corr
+    @test Hc.r ≈ tfest(d)[1].r
+    @test all(≥(0), σHc.r)
+    @test coherence(d; method = :corr, uncertainty = Val(:analytic))[1].r ≈ coherence(d; method = :corr).r
+
+    # Without overlap, σH² = R / ((K - 1) Suu)
+    kw0 = (; n = 256, noverlap = 0, window = DSP.hanning)
+    Syy, Suu, Syu = CSI.wcfft(vec(d.y), vec(d.u); kw0...)
+    K = T ÷ 256
+    _, _, σH0 = tfest(d; method = :welch, uncertainty = Val(:analytic), kw0...)
+    @test σH0.r ≈ sqrt.((Syy .- abs2.(Syu) ./ Suu) ./ ((K - 1) .* Suu))
+
+    # Without signal, the coherence estimate follows a Beta(1, K - 1) distribution at the interior frequencies
+    @test CSI.coherence_std(1, K, 0.0, false) ≈ sqrt((K - 1) / (K^2 * (K + 1)))
+    # The negative binomial mixture with θ → 0 approaches the Beta(1, K - 1) distribution
+    @test CSI.coherence_std(1, K, 1e-9, false) ≈ CSI.coherence_std(1, K, 0.0, false) rtol = 1e-6
+
+    # The analytic standard deviations agree with the spread over independent realizations
+    for (name, est) in (("Welch, 50% overlap", (; method = :welch, kw...)),
+                        ("Welch, 75% overlap", (; method = :welch, n = 256, noverlap = 192, window = DSP.hanning)),
+                        ("correlogram", (; method = :corr)))
+        Hs = Vector{ComplexF64}[]
+        σHs = Vector{Float64}[]
+        κs = Vector{Float64}[]
+        σκs = Vector{Float64}[]
+        for i in 1:100
+            di = simulate_data(T, 1.0)
+            Hi, _, σHi = tfest(di; est..., uncertainty = Val(:analytic))
+            κi, σκi = coherence(di; est..., uncertainty = Val(:analytic))
+            push!(Hs, Hi.r); push!(σHs, σHi.r); push!(κs, κi.r); push!(σκs, σκi.r)
+        end
+        Hm = reduce(hcat, Hs)
+        σH_mc = vec(sqrt.(sum(abs2, Hm .- mean(Hm, dims = 2), dims = 2) ./ (size(Hm, 2) - 1)))
+        rH = mean(σHs) ./ σH_mc
+        rκ = mean(σκs) ./ vec(std(reduce(hcat, κs), dims = 2))
+        @test 0.85 < median(rH) < 1.15
+        @test 0.85 < median(rκ) < 1.2
+        @test all(r -> 0.6 < r < 1.6, rH)
+        @test all(r -> 0.5 < r < 1.8, rκ)
+    end
+
+    # Multiple outputs, multiple segments and multiple inputs
+    dm = iddata([vec(d.y) vec(d.y)]', d.u, 1)
+    @test tfest(dm; method = :welch, uncertainty = Val(:analytic), kw...)[3].r[2, 1, :] ≈ σH.r
+    @test tfest([d]; uncertainty = Val(:analytic), kw...)[3].r ≈ σH.r
+    @test coherence([d]; uncertainty = Val(:analytic), kw...)[2].r ≈ σκ.r
+    _, _, σHv = tfest([d[1:2000], d[2001:end]]; uncertainty = Val(:analytic), kw...)
+    @test all(isfinite, σHv.r)
+    u2 = randn(2, T)
+    y2 = lsim(ss(G), u2[1:1, :])[1] .+ 0.5 .* lsim(ss(G), u2[2:2, :])[1] .+ randn(1, T)
+    dmi = iddata(y2, u2, 1)
+    κmi, σκmi = coherence(dmi; n = 256, uncertainty = Val(:analytic))
+    @test κmi.r ≈ coherence(dmi; n = 256).r
+    @test all(≥(0), σκmi.r)
+
+    # Errors
+    @test_throws ArgumentError tfest(d; uncertainty = Val(:bootstrap))
+    @test_throws ArgumentError coherence(d; method = :corr, uncertainty = Val(:jackknife))
+    @test_throws ArgumentError tfest(d; method = :welch, uncertainty = Val(:analytic), n = T) # a single window
 end
