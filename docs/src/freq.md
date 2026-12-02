@@ -49,6 +49,20 @@ k   = coherence(ds; n = 1000)
 nothing # hide
 ```
 
+### Uncertainty estimates
+With the Welch method, [`tfest`](@ref) and [`coherence`](@ref) optionally return an estimate of the standard deviation of the estimates at each frequency. The standard deviation is estimated with a delete-one jackknife over the Welch windows, and is requested with the keyword argument `uncertainty = Val(true)`:
+```@example npfreq
+G, N, σG = tfest(dn; method = :welch, n = 1000, uncertainty = Val(true))
+k, σk    = coherence(dn; n = 1000, uncertainty = Val(true))
+inds = 2:length(G.w) # exclude the zero frequency from the logarithmic axis
+mag  = abs.(G.r[inds])
+plot(G.w[inds], mag, ribbon = (min.(2σG.r[inds], 0.99mag), 2σG.r[inds]), xscale = :log10, yscale = :log10, lab = "|G| ± 2σ", layout = 2)
+plot!(G.w[inds], abs.(vec(freqresp(c2d(sys, h), G.w[inds]))), sp = 1, lab = "True system", l = (:black, :dash))
+plot!(k.w[inds], k.r[inds], ribbon = 2σk.r[inds], xscale = :log10, yscale = :identity, ylims = (0, 1), sp = 2, lab = "κ² ± 2σ")
+DisplayAs.PNG(current()) # hide
+```
+The jackknife estimate treats the windows as independent. Overlapping windows are correlated, the estimate is therefore approximate. It does not account for bias, such as the bias caused by spectral leakage at sharp resonances.
+
 See the [example notebooks](https://github.com/JuliaControl/ControlExamples.jl?files=1) for more details.
 
 ## Parametric estimation

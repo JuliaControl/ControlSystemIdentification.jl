@@ -197,7 +197,8 @@ ControlSystemsBase.c2d(f::FRD, Ts::Real; kwargs...) = FRD(c2d(f.w, Ts; kwargs...
 
 
 """
-    H, N = tfest(data, σ = 0.05, method = :corr)
+    H, N = tfest(data, σ = 0.05; method = :corr)
+    H, N, σH = tfest(data; method = :welch, uncertainty = Val(true))
 
 Estimate a transfer function model using the Correlogram approach (default) using the signal model ``y = H(iω)u + n``.
 
@@ -207,21 +208,25 @@ Both `H` and `N` are of type `FRD` (frequency-response data).
 - `H` = Syu/Suu             Process transfer function
 - `N` = Sy - |Syu|²/Suu     Estimated Noise PSD (also an estimate of the variance of ``H``). Note that a PSD is related to the "noise model" ``N_m`` used in the system identification literature as ``N_{psd} = N_m^* N_m``. The magnitude curve of the noise model can be visualized by plotting `√(N)`.
 - `method`: `:welch` or `:corr`. `:welch` uses the Welch method to estimate the power spectral density, while `:corr` (default) uses the Correlogram approach. If `method = :welch`, the additional keyword arguments `n`, `noverlap` and `window` determine the number of samples per segment (default 10% of data), the number of samples to overlap between segments (default 50%), and the window function to use (default `hamming`), respectively.
+- `uncertainty`: `Val(false)` (default) or `Val(true)`. If `Val(true)`, a third return value `σH` is returned, an `FRD` containing the jackknife estimate of the standard deviation of the complex-valued estimate `H` at each frequency, i.e., ``σ_H = \\sqrt{\\operatorname{Var}(\\operatorname{Re} H) + \\operatorname{Var}(\\operatorname{Im} H)}``. Requires `method = :welch`, see Extended help.
 
 A Welch estimate pooled over several data segments is obtained by passing a vector of data objects, see `tfest(ds::AbstractVector{<:AbstractIdData})`.
 
 # Extended help
 This estimation method is unbiased if the input ``u`` is uncorrelated with the noise ``n``, but is otherwise biased (e.g., for identification in closed loop).
+
+The uncertainty estimate is computed with a delete-one jackknife over the Welch windows: with ``K`` windows, ``K`` estimates ``H_{(k)}`` are formed from the spectral sums with the contribution of window ``k`` removed, and the variance is estimated as ``\\frac{K-1}{K} \\sum_k |H_{(k)} - \\bar H|^2``, where ``\\bar H`` is the mean of the ``H_{(k)}``. The estimate assumes that the windows are independent. Overlapping windows are correlated, the jackknife estimate is thus approximate and tends to underestimate the variance slightly for the default overlap of 50%. At least two windows are required, and the estimate is more reliable the more windows are used. The jackknife estimate does not account for bias, such as the bias caused by spectral leakage or by noise that is correlated with the input.
 """
-function tfest(d::AbstractIdData, σ::Real = 0.05; method = :corr, n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming)
+function tfest(d::AbstractIdData, σ::Real = 0.05; method = :corr, n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, uncertainty::Val{U} = Val(false)) where U
     d.nu == 1 || error("Cannot perform tfest on multiple-input data. Consider using time-domain estimation or statespace estimation.")
+    U && check_uncertainty_method(method)
     if d.ny > 1
-        HNs = [tfest(d[i,1], σ) for i in 1:d.ny]
-        HR = reshape(reduce(vcat, [transpose(hn[1].r) for hn in HNs]), d.ny, 1, :)
-        NR = reshape(reduce(vcat, [transpose(hn[2].r) for hn in HNs]), d.ny, 1, :)
-        return FRD(HNs[1][1].w, HR), FRD(HNs[1][1].w, NR)
+        return stack_outputs([tfest(d[i,1], σ; method, n, noverlap, window, uncertainty) for i in 1:d.ny], Val(U ? 3 : 2))
     end
     y, u, h = vec(output(d)), vec(input(d)), sampletime(d)
+    if U
+        return spectra2tfest_jackknife(wcfft_windows([y], [u]; n, noverlap, window)..., h, length(y))
+    end
     if method === :welch
         Syy, Suu, Syu = wcfft(y, u, n = n, noverlap = noverlap, window = window)
     elseif method === :corr
@@ -232,6 +237,7 @@ end
 
 """
     H, N = tfest(ds::AbstractVector{<:AbstractIdData}; n = minimum(length, ds) ÷ 10, noverlap = n ÷ 2, window = hamming)
+    H, N, σH = tfest(ds::AbstractVector{<:AbstractIdData}; uncertainty = Val(true), n, noverlap, window)
 
 Estimate a transfer function using the Welch method, pooled over several data segments `ds` (for example, separate experiments or disjoint parts of one experiment). The segments may have different lengths, but must share the sample time and the numbers of inputs and outputs.
 
@@ -239,21 +245,23 @@ Every Welch window lies within a single segment. The cross- and auto-spectral su
 
 The keyword arguments `n`, `noverlap` and `window` have the same meaning as for `tfest(d; method = :welch)`. The noise spectrum `N` is normalized by the total number of samples in the contributing segments. Only `method = :welch` is supported for multiple segments.
 
+If `uncertainty = Val(true)`, the jackknife estimate `σH` of the standard deviation of `H` is returned as well, computed by deleting one window at a time among the windows of all segments, see `tfest(d::AbstractIdData)`.
+
 See also [`coherence`](@ref), which accepts a vector of data segments in the same way.
 """
-function tfest(ds::AbstractVector{<:AbstractIdData}; method = :welch, n = minimum(length, ds) ÷ 10, noverlap = n ÷ 2, window = hamming)
+function tfest(ds::AbstractVector{<:AbstractIdData}; method = :welch, n = minimum(length, ds) ÷ 10, noverlap = n ÷ 2, window = hamming, uncertainty::Val{U} = Val(false)) where U
     method === :welch || throw(ArgumentError("tfest with multiple data segments only supports method = :welch"))
     h, ny = check_segments(ds)
     if ny > 1
-        HNs = [tfest([d[i,1] for d in ds]; n, noverlap, window) for i in 1:ny]
-        HR = reshape(reduce(vcat, [transpose(hn[1].r) for hn in HNs]), ny, 1, :)
-        NR = reshape(reduce(vcat, [transpose(hn[2].r) for hn in HNs]), ny, 1, :)
-        return FRD(HNs[1][1].w, HR), FRD(HNs[1][1].w, NR)
+        return stack_outputs([tfest([d[i,1] for d in ds]; n, noverlap, window, uncertainty) for i in 1:ny], Val(U ? 3 : 2))
     end
     ys = [vec(output(d)) for d in ds]
     us = [vec(input(d)) for d in ds]
+    L = sum(length(y) for y in ys if length(y) >= n; init = 0)
+    if U
+        return spectra2tfest_jackknife(wcfft_windows(ys, us; n, noverlap, window)..., h, L)
+    end
     Syy, Suu, Syu = wcfft(ys, us; n, noverlap, window)
-    L = sum(length(y) for y in ys if length(y) >= n)
     return spectra2tfest(Syy, Suu, Syu, h, L)
 end
 
@@ -262,6 +270,43 @@ function spectra2tfest(Syy, Suu, Syu, h, L)
     H = FRD(w, Syu ./ Suu)
     N = FRD(w, real.(Syy .- abs2.(Syu) ./ Suu) ./ L)
     return H, N
+end
+
+"""
+    H, N, σH = spectra2tfest_jackknife(Pyy, Puu, Pyu, h, L)
+
+Form `H` and `N` from the per-window periodograms `Pyy, Puu, Pyu` (frequency × window, see [`wcfft_windows`](@ref)), together with the delete-one jackknife estimate `σH` of the standard deviation of `H`.
+"""
+function spectra2tfest_jackknife(Pyy, Puu, Pyu, h, L)
+    Syy, Suu, Syu = vec(sum(Pyy, dims = 2)), vec(sum(Puu, dims = 2)), vec(sum(Pyu, dims = 2))
+    H, N = spectra2tfest(Syy, Suu, Syu, h, L)
+    σH = jackknife_std((Syu .- Pyu) ./ (Suu .- Puu))
+    return H, N, FRD(H.w, σH)
+end
+
+"""
+    σ = jackknife_std(θ::AbstractMatrix)
+
+Delete-one jackknife estimate of the standard deviation of an estimator, given the delete-one estimates `θ[:, k]` (one column per deleted observation, one row per estimated quantity). For complex-valued `θ`, the result is the square root of the sum of the variances of the real and imaginary parts.
+"""
+function jackknife_std(θ::AbstractMatrix)
+    K = size(θ, 2)
+    K >= 2 || throw(ArgumentError("The jackknife uncertainty estimate requires at least two Welch windows, but only $K window is available. Decrease the window length `n`."))
+    θ̄ = mean(θ, dims = 2)
+    sqrt.((K - 1) / K .* vec(sum(abs2, θ .- θ̄, dims = 2)))
+end
+
+check_uncertainty_method(method) = method === :welch || throw(ArgumentError("The uncertainty estimate is only available for method = :welch, got method = $(repr(method))"))
+
+"""
+    stack_outputs(HNs, ::Val{M})
+
+Combine a vector of `M`-tuples of single-output `FRD`s, one tuple per output, into an `M`-tuple of `FRD`s with response arrays of size `ny × 1 × nω`.
+"""
+function stack_outputs(HNs, ::Val{M}) where M
+    ny = length(HNs)
+    w = HNs[1][1].w
+    ntuple(j -> FRD(w, reshape(reduce(vcat, [transpose(hn[j].r) for hn in HNs]), ny, 1, :)), Val(M))
 end
 
 """
@@ -291,29 +336,35 @@ end
 
 """
     κ² = coherence(d; n = length(d)÷10, noverlap = n÷2, window=hamming, method=:welch)
+    κ², σκ² = coherence(d; uncertainty = Val(true), n, noverlap, window)
 
 Calculates the magnitude-squared coherence Function. κ² close to 1 indicates a good explainability of energy in the output signal by energy in the input signal. κ² << 1 indicates that either the system is nonlinear, or a strong noise contributes to the output energy.
 
 - κ: Squared coherence function in the form of an [`FRD`](@ref).
 - `method`: `:welch` or `:corr`. `:welch` uses the Welch method to estimate the power spectral density, while `:corr` uses the Correlogram approach . For `method = :corr`, the additional keyword argument `σ` determines the width of the Gaussian window applied to the estimated correlation functions before FFT. A larger `σ` implies less smoothing.
+- `uncertainty`: `Val(false)` (default) or `Val(true)`. If `Val(true)`, a second return value `σκ²` is returned, an `FRD` containing the delete-one jackknife estimate of the standard deviation of κ² over the Welch windows. Requires `method = :welch`. See the extended help of [`tfest`](@ref) for a description of the jackknife estimate and its limitations. For multiple inputs, the uncertainty of the multiple coherence is estimated in the same way.
 
 A Welch estimate pooled over several data segments is obtained by passing a vector of data objects, see `coherence(ds::AbstractVector{<:AbstractIdData})`.
 
 See also [`coherenceplot`](@ref)
 
 # Extended help:
-For the signal model ``y = Gu + v``, ``κ²`` is defined as 
+For the signal model ``y = Gu + v``, ``κ²`` is defined as
 ```math
 κ(ω)^2 = \\dfrac{S_{uy}}{S_{uu} S_{yy}} = \\dfrac{|G(iω)|^2S_{uu}^2}{S_{uu} (|G(iω)|^2S_{uu}^2 + S_{vv})} = \\dfrac{1}{1 + \\dfrac{S_{vv}}{S_{uu}|G(iω)|^2}}
 ```
 from which it is obvious that ``0 ≤ κ² ≤ 1`` and that κ² is close to 1 if the noise energy ``S_{vv}`` is small compared to the output energy due to the input ``S_{uu}|G(iω)|^2``.
 """
-function coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, method=:welch, σ = 0.05)
+function coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, method=:welch, σ = 0.05, uncertainty::Val{U} = Val(false)) where U
     noutputs(d) == 1 || throw(ArgumentError("coherence only supports a single output. Index the data object like `d[i,:]` to obtain the `i`:th output."))
+    U && check_uncertainty_method(method)
     if ninputs(d) > 1
-        return multiple_coherence(d; n, noverlap, window, σ)
+        return multiple_coherence(d; n, noverlap, window, σ, uncertainty)
     end
     y, u, h = vec(output(d)), vec(input(d)), sampletime(d)
+    if U
+        return spectra2coherence_jackknife(wcfft_windows([y], [u]; n, noverlap, window)..., h)
+    end
     if method === :welch
         Syy, Suu, Syu = wcfft(y, u, n = n, noverlap = noverlap, window = window)
     else
@@ -326,22 +377,37 @@ end
 
 """
     κ² = coherence(ds::AbstractVector{<:AbstractIdData}; n = minimum(length, ds) ÷ 10, noverlap = n ÷ 2, window = hamming)
+    κ², σκ² = coherence(ds::AbstractVector{<:AbstractIdData}; uncertainty = Val(true), n, noverlap, window)
 
 Calculate the magnitude-squared coherence function using the Welch method, pooled over several data segments `ds` of possibly different lengths. The cross- and auto-spectral sums are accumulated over the Welch windows of all segments, each window lying within a single segment, before the coherence is formed. A segment shorter than `n` does not contribute. With a single segment, the result equals that of `coherence(ds[1]; n, noverlap, window)`.
 
+If `uncertainty = Val(true)`, the jackknife estimate `σκ²` of the standard deviation of κ² is returned as well, computed by deleting one window at a time among the windows of all segments.
+
 Only single-input, single-output data and `method = :welch` are supported for multiple segments. See [`tfest`](@ref) for the corresponding transfer-function estimate.
 """
-function coherence(ds::AbstractVector{<:AbstractIdData}; method = :welch, n = minimum(length, ds) ÷ 10, noverlap = n ÷ 2, window = hamming)
+function coherence(ds::AbstractVector{<:AbstractIdData}; method = :welch, n = minimum(length, ds) ÷ 10, noverlap = n ÷ 2, window = hamming, uncertainty::Val{U} = Val(false)) where U
     method === :welch || throw(ArgumentError("coherence with multiple data segments only supports method = :welch"))
     h, ny = check_segments(ds)
     ny == 1 || throw(ArgumentError("coherence only supports a single output. Index the data objects like `d[i,:]` to obtain the `i`:th output."))
-    Syy, Suu, Syu = wcfft([vec(output(d)) for d in ds], [vec(input(d)) for d in ds]; n, noverlap, window)
+    ys = [vec(output(d)) for d in ds]
+    us = [vec(input(d)) for d in ds]
+    if U
+        return spectra2coherence_jackknife(wcfft_windows(ys, us; n, noverlap, window)..., h)
+    end
+    Syy, Suu, Syu = wcfft(ys, us; n, noverlap, window)
     return spectra2coherence(Syy, Suu, Syu, h)
 end
 
 function spectra2coherence(Syy, Suu, Syu, h)
     k = @. abs2(Syu) / (Suu * Syy)
     FRD(freqvec(h, k), k)
+end
+
+function spectra2coherence_jackknife(Pyy, Puu, Pyu, h)
+    Syy, Suu, Syu = vec(sum(Pyy, dims = 2)), vec(sum(Puu, dims = 2)), vec(sum(Pyu, dims = 2))
+    κ = spectra2coherence(Syy, Suu, Syu, h)
+    σκ = jackknife_std(@. abs2(Syu - Pyu) / ((Suu - Puu) * (Syy - Pyy)))
+    return κ, FRD(κ.w, σκ)
 end
 
 """
@@ -351,18 +417,51 @@ end
 Sums of the windowed periodograms (Welch method) of the output `y` and input `u`: the auto-spectral sums `Syy`, `Suu` and the cross-spectral sum `Syu`, over the non-negative frequency bins. The sums are not normalized by the number of windows.
 
 If vectors of signal segments `ys, us` are given, the sums are accumulated over the windows of all segments, with every window lying within a single segment. A segment shorter than `n` contributes no window.
+
+See also [`wcfft_windows`](@ref), which returns the periodograms of the individual windows.
 """
 wcfft(y::AbstractVector{<:Number}, u::AbstractVector{<:Number}; n = length(y) ÷ 10, kwargs...) =
     wcfft([y], [u]; n, kwargs...)
 
 function wcfft(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n = minimum(length, ys) ÷ 10, noverlap = n ÷ 2, window = hamming)
-    length(ys) == length(us) || throw(DimensionMismatch("The numbers of output and input segments differ"))
-    win, norm2 = DSP.Periodograms.compute_window(window, n)
-    nfft = nextfastfft(n)
-    nf = nfft ÷ 2 + 1
+    nf = nextfastfft(n) ÷ 2 + 1
     Syy = zeros(nf)
     Suu = zeros(nf)
     Syu = zeros(ComplexF64, nf)
+    foreach_window(ys, us; n, noverlap, window) do xy, xu
+        @. Syu += xy * conj(xu)
+        @. Syy += abs2(xy)
+        @. Suu += abs2(xu)
+    end
+    Syy, Suu, Syu
+end
+
+"""
+    Pyy, Puu, Pyu = wcfft_windows(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n, noverlap, window)
+
+Windowed periodograms of the individual Welch windows of the signal segments `ys, us`, as matrices of size (number of frequency bins) × (number of windows). The row sums equal the sums returned by [`wcfft`](@ref).
+"""
+function wcfft_windows(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n = minimum(length, ys) ÷ 10, noverlap = n ÷ 2, window = hamming)
+    Xy = Vector{Vector{ComplexF64}}()
+    Xu = Vector{Vector{ComplexF64}}()
+    foreach_window(ys, us; n, noverlap, window) do xy, xu
+        push!(Xy, xy)
+        push!(Xu, xu)
+    end
+    Y = reduce(hcat, Xy)
+    X = reduce(hcat, Xu)
+    abs2.(Y), abs2.(X), Y .* conj.(X)
+end
+
+"""
+    foreach_window(f, ys, us; n, noverlap, window)
+
+Call `f(xy, xu)` with the discrete Fourier transforms (non-negative frequencies) of every windowed segment of length `n` of the output and input signals, for the windows of all signal segments in `ys, us`. Every window lies within a single segment, and a segment shorter than `n` contributes no window.
+"""
+function foreach_window(f, ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:AbstractVector}; n, noverlap, window)
+    length(ys) == length(us) || throw(DimensionMismatch("The numbers of output and input segments differ"))
+    win, norm2 = DSP.Periodograms.compute_window(window, n)
+    nfft = nextfastfft(n)
     nwin = 0
     for (y, u) in zip(ys, us)
         length(y) == length(u) || throw(DimensionMismatch("Input and output segments have different lengths"))
@@ -370,41 +469,82 @@ function wcfft(ys::AbstractVector{<:AbstractVector}, us::AbstractVector{<:Abstra
         uw = arraysplit(u, n, noverlap, nfft, win)
         yw = arraysplit(y, n, noverlap, nfft, win)
         for i in eachindex(uw)
-            xy = rfft(yw[i])
-            xu = rfft(uw[i])
-            @. Syu += xy * conj(xu)
-            @. Syy += abs2(xy)
-            @. Suu += abs2(xu)
+            f(rfft(yw[i]), rfft(uw[i]))
         end
         nwin += length(uw)
     end
     nwin > 0 || throw(ArgumentError("No data segment is at least as long as the window length n = $n"))
-    Syy, Suu, Syu
+    nothing
 end
 
-function multiple_coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, σ = 0.05)
+function multiple_coherence(d::AbstractIdData; n = length(d) ÷ 10, noverlap = n ÷ 2, window = hamming, σ = 0.05, uncertainty::Val{U} = Val(false)) where U
     noutputs(d) == 1 || throw(ArgumentError("multiple_coherence only supports a single output."))
     ninputs(d) > 1   || throw(ArgumentError("multiple_coherence requires multiple inputs. Use `coherence` for single input."))
-    
+
     y = vec(output(d))
     u = time1(input(d))
     h = sampletime(d)
+
+    U && return multiple_coherence_jackknife(y, u, h; n, noverlap, window)
 
     Syy, Suu, Syu = wcfft_mimo(y, u, n = n, noverlap = noverlap, window = window)
 
     n_freqs = length(Syy)
     γ2 = zeros(n_freqs)
-    
-    for i in 1:n_freqs
-        s_xy = conj(Syu[i]) 
-        num = real(dot(s_xy, Suu[i] \ s_xy))
-        γ2[i] = num / Syy[i]
-    end
 
-    γ2 = clamp.(γ2, 0.0, 1.0)
+    for i in 1:n_freqs
+        γ2[i] = multiple_coherence_value(Syy[i], Suu[i], Syu[i])
+    end
 
     Sch = FRD(freqvec(h, γ2), γ2)
     return Sch
+end
+
+function multiple_coherence_value(Syy, Suu, Syu)
+    s_xy = conj(Syu)
+    num = real(dot(s_xy, Suu \ s_xy))
+    clamp(num / Syy, 0.0, 1.0)
+end
+
+function multiple_coherence_jackknife(y, u, h; n, noverlap, window)
+    Y, X = wcfft_mimo_windows(y, u; n, noverlap, window)
+    n_freqs, K = size(Y)
+    γ2 = zeros(n_freqs)
+    γ2j = zeros(n_freqs, K)
+    for f in 1:n_freqs
+        Xf = X[f, :, :] # n_inputs × K
+        Yf = Y[f, :]
+        Syy = sum(abs2, Yf)
+        Suu = Xf * Xf'
+        Syu = conj.(Xf) * Yf
+        γ2[f] = multiple_coherence_value(Syy, Suu, Syu)
+        for k in 1:K
+            xk = Xf[:, k]
+            γ2j[f, k] = multiple_coherence_value(Syy - abs2(Yf[k]), Suu - xk * xk', Syu - Yf[k] .* conj.(xk))
+        end
+    end
+    w = freqvec(h, γ2)
+    FRD(w, γ2), FRD(w, jackknife_std(γ2j))
+end
+
+"""
+    Y, X = wcfft_mimo_windows(y, u; n, noverlap, window)
+
+Discrete Fourier transforms of the windows used in [`wcfft_mimo`](@ref): `Y` of size (number of frequency bins) × (number of windows) for the output, and `X` of size (number of frequency bins) × (number of inputs) × (number of windows) for the inputs.
+"""
+function wcfft_mimo_windows(y::AbstractVector, u::AbstractMatrix; n = length(y) ÷ 10, noverlap = n ÷ 2, window = hamming)
+    n_samples, n_inputs = size(u)
+    n_samples == length(y) || throw(DimensionMismatch("Input and output lengths differ"))
+    win, norm2 = DSP.Periodograms.compute_window(window, n)
+    starts = 1:(n - noverlap):(n_samples - n + 1)
+    n_freqs = n ÷ 2 + 1
+    Y = zeros(ComplexF64, n_freqs, length(starts))
+    X = zeros(ComplexF64, n_freqs, n_inputs, length(starts))
+    for (k, i) in enumerate(starts)
+        Y[:, k] .= rfft(y[i:i+n-1] .* win)
+        X[:, :, k] .= rfft(u[i:i+n-1, :] .* win, 1)
+    end
+    Y, X
 end
 
 function wcfft_mimo(y::AbstractVector, u::AbstractMatrix; n = length(y) ÷ 10, noverlap = n ÷ 2, window = hamming)

@@ -254,3 +254,99 @@ littlefrd = FRD([1, 2], [im, 2*im])
     @test_throws ArgumentError tfest([ds[1], iddata(ds[2].y, ds[2].u, 2)]; kw...)
     @test_throws ArgumentError tfest(ds[1:2]; n = 10^5)
 end
+
+@testset "Jackknife uncertainty of tfest and coherence" begin
+    @info "Testing jackknife uncertainty of tfest and coherence"
+    Random.seed!(0)
+    G = tf([1, 0.5], [1, -0.9, 0.5], 1)
+    nw = 256
+    kw = (; n = nw, noverlap = nw ÷ 2, window = DSP.hanning)
+    function simulate_data(N, σn)
+        u = randn(1, N)
+        iddata(lsim(G, u)[1] .+ σn .* randn(1, N), u, 1)
+    end
+    d = simulate_data(4000, 0.5)
+
+    # The estimates are unaffected by the uncertainty option
+    H0, N0 = tfest(d; method = :welch, kw...)
+    H, N, σH = tfest(d; method = :welch, uncertainty = Val(true), kw...)
+    @test H.r ≈ H0.r
+    @test N.r ≈ N0.r
+    @test σH.w == H.w
+    @test eltype(σH.r) <: Real
+    @test all(≥(0), σH.r)
+    κ0 = coherence(d; kw...)
+    κ, σκ = coherence(d; uncertainty = Val(true), kw...)
+    @test κ.r ≈ κ0.r
+    @test σκ.w == κ.w
+    @test all(≥(0), σκ.r)
+    @test tfest(d; method = :welch, uncertainty = Val(false), kw...) isa Tuple{FRD, FRD}
+    @test coherence(d; uncertainty = Val(false), kw...) isa FRD
+
+    # Manual delete-one jackknife over the Welch windows
+    Pyy, Puu, Pyu = CSI.wcfft_windows([vec(d.y)], [vec(d.u)]; kw...)
+    Syy, Suu, Syu = CSI.wcfft(vec(d.y), vec(d.u); kw...)
+    @test vec(sum(Pyy, dims = 2)) ≈ Syy
+    @test vec(sum(Pyu, dims = 2)) ≈ Syu
+    K = size(Pyu, 2)
+    Hj = [(Syu .- Pyu[:, k]) ./ (Suu .- Puu[:, k]) for k in 1:K]
+    Hjm = mean(Hj)
+    @test σH.r ≈ sqrt.((K - 1) / K .* sum(h -> abs2.(h .- Hjm), Hj))
+
+    # The jackknife standard deviation agrees with the spread over independent realizations
+    Hs = Vector{ComplexF64}[]
+    σHs = Vector{Float64}[]
+    κs = Vector{Float64}[]
+    σκs = Vector{Float64}[]
+    for i in 1:100
+        di = simulate_data(4000, 0.5)
+        Hi, _, σHi = tfest(di; method = :welch, uncertainty = Val(true), kw...)
+        κi, σκi = coherence(di; uncertainty = Val(true), kw...)
+        push!(Hs, Hi.r); push!(σHs, σHi.r); push!(κs, κi.r); push!(σκs, σκi.r)
+    end
+    inner = 2:length(H.w)-1 # the jackknife estimate of a real-valued periodogram is not representative at 0 and the Nyquist frequency
+    Hm = reduce(hcat, Hs)
+    σH_mc = vec(sqrt.(sum(abs2, Hm .- mean(Hm, dims = 2), dims = 2) ./ (size(Hm, 2) - 1)))
+    rH = mean(σHs)[inner] ./ σH_mc[inner]
+    @test 0.8 < median(rH) < 1.25
+    @test all(r -> 0.6 < r < 1.6, rH)
+    σκ_mc = vec(std(reduce(hcat, κs), dims = 2))
+    rκ = mean(σκs)[inner] ./ σκ_mc[inner]
+    @test 0.8 < median(rκ) < 1.25
+    @test all(r -> 0.6 < r < 1.6, rκ)
+
+    # The uncertainty decreases with the amount of data
+    _, _, σH_long = tfest(simulate_data(40000, 0.5); method = :welch, uncertainty = Val(true), kw...)
+    @test median(σH_long.r[inner] ./ σH.r[inner]) < 0.5
+
+    # Multiple outputs
+    dm = iddata([vec(d.y) vec(d.y)]', d.u, 1)
+    Hm2, Nm2, σHm2 = tfest(dm; method = :welch, uncertainty = Val(true), kw...)
+    @test size(σHm2.r) == (2, 1, length(H.w))
+    @test σHm2.r[2, 1, :] ≈ σH.r
+    @test Hm2.r[1, 1, :] ≈ H.r
+
+    # Multiple data segments
+    d2 = simulate_data(3000, 0.5)
+    Hv, Nv, σHv = tfest([d, d2]; uncertainty = Val(true), kw...)
+    @test Hv.r ≈ tfest([d, d2]; kw...)[1].r
+    _, σH1 = tfest([d]; uncertainty = Val(true), kw...)[[1, 3]]
+    @test σH1.r ≈ σH.r
+    κv, σκv = coherence([d, d2]; uncertainty = Val(true), kw...)
+    @test κv.r ≈ coherence([d, d2]; kw...).r
+    @test coherence([d]; uncertainty = Val(true), kw...)[2].r ≈ σκ.r
+
+    # Multiple inputs
+    u2 = randn(2, 4000)
+    y2 = lsim(ss(G), u2[1:1, :])[1] .+ 0.5 .* lsim(ss(G), u2[2:2, :])[1] .+ randn(1, 4000)
+    dmi = iddata(y2, u2, 1)
+    κmi, σκmi = coherence(dmi; uncertainty = Val(true), n = nw)
+    @test κmi.r ≈ coherence(dmi; n = nw).r
+    @test all(≥(0), σκmi.r)
+    @test 0 < median(σκmi.r) < 0.2
+
+    # Errors
+    @test_throws ArgumentError tfest(d; uncertainty = Val(true)) # default method = :corr
+    @test_throws ArgumentError coherence(d; method = :corr, uncertainty = Val(true))
+    @test_throws ArgumentError tfest(d; method = :welch, uncertainty = Val(true), n = 4000) # a single window
+end
