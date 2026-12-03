@@ -46,7 +46,7 @@ Both functions allow you to choose which functions are used for least-squares es
 ### Tuning the model fit
 The subspace-based estimation algorithms have a number of parameters that can be tuned if the initial model fit is not satisfactory.
 - `focus` determines the focus of the model fit. The default is `:prediction` which minimizes the prediction error. If this choice produces an unstable model for a stable system, or the simmulation performance is poor, `focus = :simulation` may be a better choice.
-- There are several horizon parameters that can be tuned. The keyword argument `r` selects the prediction horizon, this has to be greater than the model order, with the default being `nx + 10`. `s1` and `s2` control the past horizons for the output and input, respectively. The default is `s1 = s2 = r`. Past horizons can only be tuned for `subspaceid`.
+- There are several horizon parameters that can be tuned. The keyword argument `r` selects the prediction horizon, this has to be greater than the model order, see [Choice of horizons](@ref) for the default. `s1` and `s2` control the past horizons for the output and input, respectively. The default is `s1 = s2 = r`. Past horizons can only be tuned for `subspaceid`.
 - *(Advanced)* The method used to compute the svd as well as performing least-squares fitting can be changed using the keywords `svd, Aestimator, Bestimator`.
 - `zeroD` allows you to force the estimated ``D`` matrix to be zero (a strictly proper model).
 - It is possible to select the weight type `W`, choose between `:MOESP, :CVA, :N4SID, :IVM`. The default is `:MOESP`.
@@ -114,7 +114,6 @@ era(ds, 2, 50, 50, round(Int, 10/Ts), p=1, λ=1, smooth=true) # Should be identi
 With the keyword argument `uncertainty = Val(true)`, [`subspaceid`](@ref) additionally returns a model whose matrices have [MonteCarloMeasurements.jl](https://github.com/baggepinnen/MonteCarloMeasurements.jl) `Particles` entries. Each particle is a model estimated from data simulated with the estimated model and resampled innovations (residual bootstrap). Computations with the uncertain model are performed for each particle, see [Uncertainty modeling in RobustAndOptimalControl.jl](https://juliacontrol.github.io/RobustAndOptimalControl.jl/dev/uncertainty/) for the available analysis methods. The particles are estimated independently and are expressed in different state bases, so only quantities that do not depend on the state basis, such as frequency responses, poles and simulated responses, are meaningful.
 ```@example ss
 using MonteCarloMeasurements
-unsafe_comparisons(true) # required by the pivoting in the frequency-response computation
 Ts = 0.1
 G = c2d(DemoSystems.resonant(), Ts)
 u2 = randn(1, 2000)
@@ -122,13 +121,16 @@ y2 = lsim(G, u2).y .+ 0.2 .* randn.()
 d2 = iddata(y2, u2, Ts)
 sysu, sysp = subspaceid(d2, G.nx; zeroD = true, uncertainty = Val(true), nboot = 100)
 w = exp10.(range(-1, log10(pi/Ts), length = 200))
-magp = bodev(sysp, w; balance = false)[1] # balancing is not defined for Particles
+magp = @unsafe bodev(sysp, w; balance = false)[1] # the pivoting in freqresp compares numbers, balancing is not defined for Particles
 mcplot(w, magp, xscale = :log10, yscale = :log10, alpha = 0.1, xlabel = "Frequency [rad/s]", ylabel = "Magnitude", lab = "")
 plot!(w, bodev(G, w)[1], lab = "True", c = :black)
 plot!(w, bodev(sysu, w)[1], lab = "Estimate", c = :red, ls = :dash)
 ```
+Comparisons of `Particles`, such as `isstable(sysp)`, use the mean of the particles when unsafe comparisons are enabled and do not reflect the individual models. Properties of the individual models are evaluated on the models extracted with `MonteCarloMeasurements.vecindex`, for example the fraction of stable models:
 ```@example ss
-poles(sysp)
+using MonteCarloMeasurements: vecindex, nparticles
+models = [ss(vecindex.(sysp.A, i), vecindex.(sysp.B, i), vecindex.(sysp.C, i), vecindex.(sysp.D, i), sysp.Ts) for i in 1:nparticles(sysp.A[1])]
+count(isstable, models) / length(models)
 ```
 
 ## Prediction-error method (PEM)

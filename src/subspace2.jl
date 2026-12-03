@@ -216,7 +216,7 @@ With `uncertainty = Val(true)`, the estimated model `sys` is returned together w
 
 The models are estimated independently and are therefore expressed in different state bases. Quantities that are invariant to the choice of state basis, such as frequency responses, poles, stability, and simulated responses, can be computed for each particle. Statistics of the entries of `A, B, C, K, Q, S, P` and `x`, and the model with the mean of the particles, are not meaningful. Functions of the model that are not smooth, for example the sorted poles, are best interpreted through the individual particles, such as the fraction of particles with a pole in a given region, rather than through the mean and standard deviation.
 
-Computations with `Particles` in functions that compare numbers, such as the pivoting in `freqresp` and `bode`, require `MonteCarloMeasurements.unsafe_comparisons(true)`. The model of particle `i` is obtained as `ss(vecindex.(sysp.A, i), vecindex.(sysp.B, i), vecindex.(sysp.C, i), vecindex.(sysp.D, i), sysp.Ts)` with `MonteCarloMeasurements.vecindex`.
+Computations with `Particles` in functions that compare numbers, such as the pivoting in `freqresp` and `bode`, require unsafe comparisons, for example `MonteCarloMeasurements.@unsafe bodev(sysp, w; balance = false)`. Unsafe comparisons compare the means of the particles, so comparisons such as `isstable(sysp)` do not reflect the individual models. The model of particle `i` is obtained as `ss(vecindex.(sysp.A, i), vecindex.(sysp.B, i), vecindex.(sysp.C, i), vecindex.(sysp.D, i), sysp.Ts)` with `MonteCarloMeasurements.vecindex`.
 
 The bootstrap treats `sys` as the system that generated the data and the innovations as independent and identically distributed. It does not account for errors in the model order, and requires that `sys` is stable. Each bootstrap estimate costs as much as the estimate `sys`.
 
@@ -229,7 +229,7 @@ function subspaceid(
     data::InputOutputData,
     nx = :auto;
     verbose = false,
-    r = nx === :auto ? min(length(data) ÷ 20, 50) : subspace_horizon(output(data), input(data), nx), # the maximal prediction horizon used
+    r = nothing, # the maximal prediction horizon used, computed from the data by default
     s1 = r, # number of past outputs
     s2 = r, # number of past inputs
     γ = nothing, # discarded, aids switching from n4sid
@@ -249,8 +249,13 @@ function subspaceid(
 
     UM isa Bool || throw(ArgumentError("uncertainty must be Val(true) or Val(false), got Val($(repr(UM)))"))
     UM && nboot < 2 && throw(ArgumentError("The residual bootstrap requires nboot ≥ 2, got nboot = $nboot"))
-    nx !== :auto && r < nx && throw(ArgumentError("r must be at least nx"))
     y, u = copy(time1(output(data))), copy(time1(input(data)))
+    if r === nothing
+        r = nx === :auto ? min(length(data) ÷ 20, 50) : subspace_horizon(y', u', nx)
+    end
+    s1 === nothing && (s1 = r)
+    s2 === nothing && (s2 = r)
+    nx !== :auto && r < nx && throw(ArgumentError("r must be at least nx"))
     if scaleU
         CU = std(u, dims=1)
         u ./= CU
@@ -364,7 +369,7 @@ function subspaceid(
 
     C = Or[1:p, 1:n]
     A = Aestimator(Or[1:p*(r-1), 1:n] , Or[p+1:p*r, 1:n])
-    if stable && !all(e->abs(e)<=1, eigvals(A))
+    if stable !== false && !all(e->abs(e)<=1, eigvals(A)) # newpem passes a numeric stability margin
         verbose && @info "A matrix unstable, stabilizing by reflection"
         A = reflectd(A)
     end
@@ -420,15 +425,31 @@ where `y` is `p × N` and `u` is `m × N`. All lag orders are fitted to the samp
 function varx_aic_lag(y, u, kmax)
     p, N = size(y)
     m = size(u, 1)
+    kmax ≥ 1 || throw(ArgumentError("kmax must be at least 1, got $kmax"))
+    nt = N - kmax
+    nreg = m + kmax * (m + p)
+    nt > nreg + p || throw(ArgumentError("The VARX model of lag order kmax = $kmax has $nreg regressors, which requires more than $(nreg + p + kmax) samples, got $N"))
     t = kmax+1:N
     Φ = reduce(vcat, [[u[:, t]]; [[y[:, t .- j]; u[:, t .- j]] for j in 1:kmax]])
-    R = qr([Φ' y[:, t]']).R
-    ycols = size(Φ, 1) .+ (1:p)
+    Φ = Float64.(Φ)
+    Y = Float64.(y[:, t])
+    R = qr([Φ' Y']).R
+    dR = abs.(diag(R)[1:nreg])
+    # The trailing block of the triangular factor equals the residual factor of each nested regression only if the leading regressors are linearly independent
+    fullrank = minimum(dR) > sqrt(eps()) * maximum(dR)
+    ycols = nreg .+ (1:p)
     best, kbest = Inf, 1
     for k in 1:kmax
         nk = m + k * (m + p) # number of regressors of lag order k
-        Rk = R[nk+1:end, ycols]
-        aic = length(t) * logdet(Hermitian(Rk' * Rk / length(t))) + 2p * nk
+        Rk = if fullrank
+            R[nk+1:end, ycols]
+        else
+            Φk = Φ[1:nk, :]
+            E = Y' - Φk' * (pinv(Φk') * Y')
+            E
+        end
+        # log det(Rk'Rk / nt) from the triangular factor of Rk, which avoids squaring its condition number
+        aic = nt * (2sum(log ∘ abs, diag(qr(Rk).R)) - p * log(nt)) + 2p * nk
         if aic < best
             best, kbest = aic, k
         end
@@ -439,13 +460,14 @@ end
 """
     r = subspace_horizon(y, u, nx)
 
-Default horizon `r = s1 = s2` of [`subspaceid`](@ref) for output data `y` (`p × N`), input data `u` (`m × N`) and model order `nx`. The horizon is twice the lag order of a VARX model selected by AIC ([`ControlSystemIdentification.varx_aic_lag`](@ref)), which reflects the memory of the predictor, bounded below by `2nx` and above by `N ÷ (6(m + p))`, so that the data matrices have at most approximately one row per three columns.
+Default horizon `r = s1 = s2` of [`subspaceid`](@ref) for output data `y` (`p × N`), input data `u` (`m × N`) and model order `nx`. The horizon is twice the lag order of a VARX model selected by AIC ([`ControlSystemIdentification.varx_aic_lag`](@ref)), which reflects the memory of the predictor, bounded below by `2nx` and above by `N ÷ (6(m + p))`, so that the data matrices have at most approximately one row per three columns. If the upper bound is smaller than `2nx`, the horizon is `nx + 1`.
 """
 function subspace_horizon(y, u, nx)
     p, N = size(y)
     m = size(u, 1)
     lo = 2nx
-    hi = max(lo, N ÷ (6 * (m + p)))
+    hi = N ÷ (6 * (m + p))
+    hi < lo && return nx + 1
     k = varx_aic_lag(y, u, clamp(hi ÷ 2, 1, 50))
     clamp(2k, lo, hi)
 end
@@ -456,11 +478,12 @@ end
 Residual bootstrap of [`subspaceid`](@ref). The innovations of the estimated model `sys` on `data` are centered and resampled with replacement, new outputs are simulated with the innovation model `sys`, the input of `data` and the estimated initial state, and the model is estimated again from each simulated data set with the keyword arguments `kwargs`. The estimates are returned as an [`N4SIDStateSpace`](@ref) whose matrices have `MonteCarloMeasurements.Particles` entries, one particle per estimate.
 """
 function subspace_residual_bootstrap(sys, data, nboot, rng; kwargs...)
-    isstable(sys.sys) || throw(ArgumentError("The residual bootstrap simulates the estimated model, which is unstable. Use stable = true."))
+    all(abs(λ) < 1 for λ in poles(sys)) || throw(ArgumentError("The residual bootstrap simulates the estimated model and requires all of its poles to be strictly inside the unit circle."))
     (; A, B, C, D, K, Ts) = sys
     nx, p = sys.nx, sys.ny
-    u = input(data)
-    y = output(data)
+    kwargs[:r] < nx && throw(ArgumentError("The bootstrap estimates use the horizon r = $(kwargs[:r]) of the estimated model, which is smaller than its state dimension nx = $nx. Supply a larger horizon r or an integer nx."))
+    u = time2(input(data))
+    y = time2(output(data))
     predictor = ss(A - K*C, [B - K*D K], -C, [-D I(p)], Ts)
     e = lsim(predictor, [u; y]; x0 = sys.x).y
     e .-= mean(e, dims = 2)
@@ -469,13 +492,14 @@ function subspace_residual_bootstrap(sys, data, nboot, rng; kwargs...)
     estimates = map(1:nboot) do _
         es = e[:, rand(rng, 1:t, t)]
         ys = lsim(simulator, [u; es]; x0 = sys.x).y
-        subspaceid(iddata(ys, u, Ts), nx; kwargs...)
+        est = subspaceid(iddata(ys, u, Ts), nx; kwargs...)
+        (; est.A, est.B, est.C, est.D, Q = Matrix(est.Q), R = Matrix(est.R), S = Matrix(est.S), est.K, P = Matrix(est.P), est.x) # the remaining fields, e.g. the SVD of the data matrix, are not retained
     end
     particles(f) = (Ms = [f(e) for e in estimates]; map(i -> Particles([M[i] for M in Ms]), CartesianIndices(Ms[1])))
     N4SIDStateSpace(
         ss(particles(e -> e.A), particles(e -> e.B), particles(e -> e.C), particles(e -> e.D), Ts),
-        particles(e -> Matrix(e.Q)), particles(e -> Matrix(e.R)), particles(e -> Matrix(e.S)),
-        particles(e -> e.K), particles(e -> Matrix(e.P)), particles(e -> e.x), sys.s, sys.fve,
+        particles(e -> e.Q), particles(e -> e.R), particles(e -> e.S),
+        particles(e -> e.K), particles(e -> e.P), particles(e -> e.x), sys.s, sys.fve,
     )
 end
 
@@ -639,6 +663,7 @@ function find_PK(L1,L2,Or,n,p,m,r,s1,s2,A,C,N)
     try
         a = 1/sqrt(mean(abs, Q)*mean(abs, R)) # scaling for better numerics in ared
         P, _, Kt, _ = ControlSystemIdentification.MatrixEquations.ared(copy(A'), copy(C'), a*R, a*Q, a*S)
+        P = P ./ a # the Riccati solution scales with the covariances, the gain does not
         K = Kt' |> copy
     catch e
         @error "Failed to estimate kalman gain, got error" e
