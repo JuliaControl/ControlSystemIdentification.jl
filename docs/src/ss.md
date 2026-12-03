@@ -60,9 +60,9 @@ y2 = lsim(G, u2).y .+ 0.5 .* randn.()
 d2 = iddata(y2, u2, Ts)
 sysu, unc = subspaceid(d2, G.nx; zeroD = true, uncertainty = Val(:jackknife), nblocks = 10)
 w = exp10.(range(-1, log10(pi/Ts), length = 300))
-mag = vec(abs.(freqresp(sysu, w)))
-σmag = jackknife_std(s -> vec(abs.(freqresp(s, w))), unc)
-plot(w, vec(abs.(freqresp(G, w))), lab = "True", xscale = :log10, yscale = :log10, xlabel = "Frequency [rad/s]", ylabel = "Magnitude")
+mag = bodev(sysu, w)[1]
+σmag = jackknife_std(s -> bodev(s, w)[1], unc)
+plot(w, bodev(G, w)[1], lab = "True", xscale = :log10, yscale = :log10, xlabel = "Frequency [rad/s]", ylabel = "Magnitude")
 plot!(w, mag, ribbon = (min.(2σmag, 0.99mag), 2σmag), lab = "subspace ± 2σ")
 ```
 ```@example ss

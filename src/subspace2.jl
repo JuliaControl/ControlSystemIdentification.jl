@@ -221,7 +221,7 @@ With `uncertainty = Val(:jackknife)`, the record is partitioned into `nblocks` c
 ```julia
 model, unc = subspaceid(d, 4; uncertainty = Val(:jackknife))
 w = exp10.(range(-2, log10(pi), length = 200))
-σmag = jackknife_std(s -> vec(abs.(freqresp(s, w))), unc) # standard deviation of the magnitude of a SISO frequency response
+σmag = jackknife_std(s -> bodev(s, w)[1], unc) # standard deviation of the magnitude of a SISO frequency response
 σp = pole_std(model, unc) # standard deviation of the poles, ordered as poles(model)
 Σθ = jackknife_cov(unc) # covariance of the model parameters
 ```
