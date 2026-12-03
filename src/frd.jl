@@ -377,7 +377,7 @@ Combine a vector of `M`-tuples of single-output `FRD`s, one tuple per output, in
 function stack_outputs(HNs, ::Val{M}) where M
     ny = length(HNs)
     w = HNs[1][1].w
-    ntuple(j -> FRD(w, reshape(reduce(vcat, [transpose(hn[j].r) for hn in HNs]), ny, 1, :)), Val(M))
+    ntuple(j -> FRD(w, reshape(stack((hn[j].r for hn in HNs); dims = 1), ny, 1, :)), Val(M))
 end
 
 """

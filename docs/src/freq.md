@@ -86,11 +86,11 @@ res  = map(1:200) do _
 end
 w    = tfest(experiment(); kw...)[1].w
 inds = 2:length(w)
-Gs   = reduce(hcat, [r.G for r in res])
+Gs   = stack(r.G for r in res)
 σG_mc = vec(sqrt.(mean(abs2, Gs .- mean(Gs, dims = 2), dims = 2)))
-σk_mc = vec(std(reduce(hcat, [r.k for r in res]), dims = 2))
+σk_mc = vec(std(stack(r.k for r in res), dims = 2))
 function band!(sp, field, σ_mc, lab, color)
-    M = reduce(hcat, [getfield(r, field) for r in res])[inds, :] ./ σ_mc[inds]
+    M = stack(getfield(r, field) for r in res)[inds, :] ./ σ_mc[inds]
     q10, q90 = (mapslices(x -> quantile(x, q), M, dims = 2)[:] for q in (0.1, 0.9))
     rms = sqrt.(mean(abs2, M, dims = 2)[:])
     plot!(w[inds], rms, ribbon = (rms .- q10, q90 .- rms), sp = sp, lab = lab, c = color, fillalpha = 0.3)
