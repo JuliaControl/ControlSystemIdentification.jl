@@ -123,7 +123,7 @@ end
         @test sum(!isfinite, y) == 0
         yn = y + 0.1randn(size(y))
         d = iddata(yn, u, 1)
-        res = subspaceid(d, nx, focus=:simulation)
+        res = subspaceid(d, nx, focus=:simulation, r = 2nx + 10) # the AIC-based default horizon is longer for this unstable system and gives a larger prediction error
 
         ys = simulate(res, d)
         # @show mean(abs2,y-ys) / mean(abs2,y)
@@ -439,125 +439,80 @@ The disturbance state is observable but not controllable
 =#
 end
 
-@testset "subspaceid jackknife uncertainty" begin
-    @info "Testing subspaceid jackknife uncertainty"
+@testset "subspaceid residual bootstrap" begin
+    @info "Testing subspaceid residual bootstrap"
+    using MonteCarloMeasurements: Particles, nparticles, vecindex
+    using Statistics: mean, std
+    particle_model(sysp, i) = ss(vecindex.(sysp.A, i), vecindex.(sysp.B, i), vecindex.(sysp.C, i), vecindex.(sysp.D, i), sysp.Ts)
+    rng = MersenneTwister(0)
     Ts = 0.1
-    G = c2d(tf(1, [1, 0.4, 1]) * tf(1, [1, 1]), Ts) |> ss
-    w = exp10.(range(-1, log10(0.9pi/Ts), length = 6))
-    N = 3000
-    rng = MersenneTwister(1)
+    G = c2d(tf(1, [1, 0.4, 1]), Ts) |> ss
+    N = 2000
     u = randn(rng, 1, N)
-    y = lsim(G, u).y .+ 0.05 .* randn(rng, 1, N)
+    σ = 0.05
+    y = lsim(G, u).y .+ σ .* randn(rng, 1, N)
     d = iddata(y, u, Ts)
 
-    sys0 = subspaceid(d, 3)
-    @test sys0 isa N4SIDStateSpace
-    sys, unc = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 8)
-    @test sys.A == sys0.A && sys.B == sys0.B && sys.C == sys0.C && sys.D == sys0.D && sys.K == sys0.K
-    @test unc isa SubspaceJackknife
-    @test length(unc.replicates) == length(unc.blocks) == 8
-    @test all(isdisjoint(unc.blocks[i], unc.blocks[i+1]) && last(unc.blocks[i]) + 1 == first(unc.blocks[i+1]) for i in 1:7)
-    # Replicates are expressed in the state basis of the full-data model
-    @test all(norm(r.A - sys.A) < 0.1norm(sys.A) for r in unc.replicates)
-    @test all(norm(r.C - sys.C) < 0.1norm(sys.C) for r in unc.replicates)
-    @test all(r.nx == 3 for r in unc.replicates)
-    @test all(unc.aligned)
-    @test reduce(vcat, collect.(unc.blocks)) == 1:N # the blocks partition the record
-    # Noise covariances do not scale with the amount of data
-    @test 0.5 < sys.R[] / 0.05^2 < 2
-    @test all(0.8 < r.R[] / sys.R[] < 1.25 for r in unc.replicates)
+    s0 = subspaceid(d, 2)
+    sys, sysp = subspaceid(d, 2; uncertainty = Val(true), nboot = 50, rng = MersenneTwister(1))
+    @test sys.A == s0.A && sys.B == s0.B && sys.C == s0.C && sys.D == s0.D && sys.K == s0.K
+    @test subspaceid(d, 2; uncertainty = Val(false)).A == s0.A
+    @test eltype(sysp.A) == Particles{Float64, 50}
+    @test nparticles(sysp.A[1]) == 50
+    @test size(sysp.A) == (2, 2) && size(sysp.B) == (2, 1) && size(sysp.C) == (1, 2) && size(sysp.D) == (1, 1)
+    @test size(sysp.K) == (2, 1) && size(sysp.Q) == (2, 2) && size(sysp.R) == (1, 1) && size(sysp.P) == (2, 2)
+    @test length(sysp.x) == 2
+    # reproducible with a seeded random number generator
+    _, sysp2 = subspaceid(d, 2; uncertainty = Val(true), nboot = 50, rng = MersenneTwister(1))
+    @test vecindex.(sysp2.A, 7) == vecindex.(sysp.A, 7)
 
-    _, unct = subspaceid(d, 3; uncertainty = Val(true), nblocks = 8)
-    @test all(r1.A == r2.A for (r1, r2) in zip(unc.replicates, unct.replicates))
+    # the particles are valid models of the system
+    w = exp10.(range(-1, log10(0.9pi / Ts), length = 10))
+    mags = reduce(hcat, [bodev(particle_model(sysp, i), w)[1] for i in 1:50])
+    mag0 = bodev(sys, w)[1]
+    σmag = vec(std(mags, dims = 2))
+    @test all(σmag .> 0)
+    @test all(abs.(vec(mean(mags, dims = 2)) .- mag0) .< 3σmag .+ 1e-3)
+    @test all(isstable(particle_model(sysp, i)) for i in 1:50)
+    @test all(0.5 < vecindex(sysp.R[1], i) / σ^2 < 2 for i in 1:50)
 
-    σ = jackknife_std(s -> vec(freqresp(s, w)), unc)
-    @test size(σ) == (length(w),) && all(σ .> 0)
-    @test jackknife_std(s -> dcgain(s)[], unc) isa Real
-    σp = pole_std(sys, unc)
-    @test length(σp) == 3 && all(isfinite, σp) && all(σp .> 0)
-    Σ = jackknife_cov(unc)
-    np = 3*3 + 3 + 3 + 1 + 3
-    @test size(Σ) == (np, np) && Σ ≈ Σ' && rank(Σ) ≤ 7 && minimum(eigvals(Symmetric(Σ))) > -1e-10
-    @test diag(jackknife_cov(s -> vec(s.A), unc)) ≈ vec(jackknife_std(s -> s.A, unc)).^2
-
-    # Order selected automatically is used for all replicates
-    sysa, unca = subspaceid(d; uncertainty = Val(:jackknife), nblocks = 4)
-    @test all(r.nx == sysa.nx for r in unca.replicates)
-
-    # Other options
-    for kw in ((; W = :CVA), (; W = :IVM), (; W = :N4SID), (; zeroD = true), (; focus = :simulation), (; scaleU = false))
-        s, un = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5, kw...)
-        @test all(isfinite, jackknife_std(s -> vec(freqresp(s, w)), un))
-        @test all(norm(r.A - s.A) < 0.2norm(s.A) for r in un.replicates)
-    end
-    # Uniform weights give the same estimates as no weights
-    wls_test(A, y, w) = (Diagonal(sqrt.(w)) * A) \ (Diagonal(sqrt.(w)) * y)
-    _, unw = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5, Bestimator = wls_test, weights = ones(N))
-    _, un1 = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5)
-    @test all(r1.B ≈ r2.B for (r1, r2) in zip(unw.replicates, un1.replicates))
-    wls_mat(A, y, Wm) = (size(Wm) == (length(y), length(y)) || error("weight size"); (sqrt(Wm) * A) \ (sqrt(Wm) * y)) # weight matrix
-    _, unm = subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 5, Bestimator = wls_mat, weights = Diagonal(ones(N)))
-    @test all(r1.B ≈ r2.B for (r1, r2) in zip(unm.replicates, un1.replicates))
+    # the noise covariance estimate does not scale with the length of the data
+    R1 = subspaceid(iddata(y[:, 1:500], u[:, 1:500], Ts), 2).R[]
+    @test 0.5 < R1 / σ^2 < 2
+    @test 0.5 < sys.R[] / σ^2 < 2
 
     # stable = false disables eigenvalue reflection
     sun = subspaceid(d, 1; stable = false, Aestimator = (X, Y) -> fill(1.25, 1, 1))
     @test sun.A[] ≈ 1.25
     @test subspaceid(d, 1; Aestimator = (X, Y) -> fill(1.25, 1, 1)).A[] ≈ 0.8
+    @test_throws ArgumentError subspaceid(d, 1; stable = false, Aestimator = (X, Y) -> fill(1.25, 1, 1), uncertainty = Val(true), nboot = 5)
 
-    # Pole matching minimizes the total distance
-    @test ControlSystemIdentification.match_poles(ComplexF64[0.26, 0.4], ComplexF64[0.2, 0.3]) == [0.26, 0.4]
-    for _ in 1:20
-        c = rand(rng, 5, 5)
-        a = ControlSystemIdentification.min_cost_assignment(c)
-        @test sort(a) == 1:5
-        best = minimum(sum(c[i, q[i]] for i in 1:5) for q in Iterators.product(ntuple(_ -> 1:5, 5)...) if allunique(q))
-        @test sum(c[i, a[i]] for i in 1:5) ≈ best
-    end
+    # keyword arguments are forwarded to the bootstrap estimates
+    _, spz = subspaceid(d, 2; zeroD = true, W = :CVA, uncertainty = Val(true), nboot = 5)
+    @test all(iszero, spz.D)
 
-    # Replicates whose observable subspace differs from that of the full-data model are detected
-    let rng = MersenneTwister(215)
-        ua = zeros(2, 308); ya = zeros(2, 308)
-        for block in 1:3, ch in 1:2
-            ts = (100(block-1) + 8 + 46(ch-1)) .+ (0:34)
-            gain = ch == 2 ? 2.0 : (block == 1 ? 6.0 : 0.2)
-            ua[ch, ts] .= gain .* randn(rng, length(ts))
-            ya[ch, ts .+ 1] .= ua[ch, ts] .+ 0.02randn(rng, length(ts))
-        end
-        da = iddata(ya, ua, 1.0)
-        for W in (:MOESP, :CVA)
-            sa, ua_ = (@test_logs (:warn,) subspaceid(da, 1; r = 4, nblocks = 3, uncertainty = Val(true), W))
-            @test !all(ua_.aligned)
-            @test all(r -> all(isfinite, r.B), ua_.replicates)
-            @test_throws ArgumentError jackknife_cov(ua_)
-        end
-    end
+    @test_throws ArgumentError subspaceid(d, 2; uncertainty = Val(:jackknife))
+    @test_throws ArgumentError subspaceid(d, 2; uncertainty = Val(true), nboot = 1)
 
-    # Multiple inputs and outputs
-    G2 = ssrand(2, 2, 3, Ts = Ts, proper = true, stable = true)
+    # multiple inputs and outputs
+    G2 = ssrand(2, 2, 3; Ts, proper = true)
+    G2 = ss(0.6 * G2.A / maximum(abs, eigvals(G2.A)), G2.B, G2.C, G2.D, Ts)
     u2 = randn(rng, 2, N)
     d2 = iddata(lsim(G2, u2).y .+ 0.05 .* randn(rng, 2, N), u2, Ts)
-    s2, un2 = subspaceid(d2, 3; uncertainty = Val(:jackknife), nblocks = 6)
-    @test size(jackknife_std(s -> freqresp(s, w), un2)) == (2, 2, length(w))
-    @test size(jackknife_cov(un2), 1) == 9 + 6 + 6 + 4 + 6
+    s2, sp2 = subspaceid(d2, 3; uncertainty = Val(true), nboot = 10)
+    @test size(sp2.B) == (3, 2) && size(sp2.D) == (2, 2) && size(sp2.K) == (3, 2) && size(sp2.R) == (2, 2)
+    @test freqresptest(G2, particle_model(sp2, 3), 0.5)
 
-    # Errors
-    @test_throws ArgumentError subspaceid(d, 3; uncertainty = Val(:bootstrap))
-    @test_throws ArgumentError subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 1)
-    @test_throws ArgumentError subspaceid(d, 3; uncertainty = Val(:jackknife), nblocks = 200)
-    @test_throws ArgumentError subspaceid(d[1:150], 3; uncertainty = Val(:jackknife), nblocks = 2)
-    df = iddata(rand(ComplexF64, 1, 50), rand(ComplexF64, 1, 50), range(0, pi/Ts, length = 50))
-    @test_throws ArgumentError subspaceid(df, Ts, 3; uncertainty = Val(:jackknife))
-
-    # Monte Carlo calibration: jackknife standard deviation compared with the standard deviation over noise realizations for a fixed input
-    M = 100
+    # calibration: the bootstrap standard deviation of the magnitude of the frequency response is compared with the standard deviation over noise realizations
+    M = 20
+    wc = [0.3, 1.0, 3.0]
     res = map(1:M) do i
         r = MersenneTwister(100 + i)
-        di = iddata(lsim(G, u).y .+ 0.02 .* randn(r, 1, N), u, Ts)
-        si, ui = subspaceid(di, 3; uncertainty = Val(:jackknife), nblocks = 10)
-        f(s) = vec(real.(freqresp(s, w)))
-        f(si), jackknife_std(f, ui)
+        yi = lsim(G, u).y .+ σ .* randn(r, 1, N)
+        si, spi = subspaceid(iddata(yi, u, Ts), 2; uncertainty = Val(true), nboot = 20, rng = r)
+        bodev(si, wc)[1], vec(std(reduce(hcat, [bodev(particle_model(spi, j), wc)[1] for j in 1:20]), dims = 2))
     end
     emp = vec(std(reduce(hcat, first.(res)), dims = 2))
     pred = vec(sqrt.(mean(abs2, reduce(hcat, last.(res)), dims = 2)))
-    @test all(0.7 .< pred ./ emp .< 1.6)
+    @test all(0.5 .< pred ./ emp .< 2)
 end

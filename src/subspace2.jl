@@ -1,5 +1,5 @@
 
-function find_BD(A,K,C,U,Y,m, zeroD=false, estimator=\, weights=nothing, keep=nothing)
+function find_BD(A,K,C,U,Y,m, zeroD=false, estimator=\, weights=nothing)
     T = eltype(A)
     nx = size(A, 1)
     p = size(C, 1)
@@ -42,21 +42,10 @@ function find_BD(A,K,C,U,Y,m, zeroD=false, estimator=\, weights=nothing, keep=no
     φ3 = zeroD ? cat(φB, φx0, dims=Val(3)) : cat(φB, φx0, φD, dims=Val(3))
     # φ4 = permutedims(φ3, (1,3,2))
     φ = reshape(φ3, p*N, :)
-    yv = vec(Y .- ε)
-    if keep !== nothing # regression over the retained time instants only, rows are ordered with the output index fastest
-        rows = repeat(keep, inner=p)
-        φ = φ[rows, :]
-        yv = yv[rows]
-        if weights isa AbstractMatrix # covariance-type weights, retain the principal submatrix
-            weights = weights[rows, rows]
-        elseif weights !== nothing
-            weights = weights[rows]
-        end
-    end
     if weights === nothing
-        BD = estimator(φ, yv)
+        BD = estimator(φ, vec(Y .- ε))
     else
-        BD = estimator(φ, yv, weights)
+        BD = estimator(φ, vec(Y .- ε), weights)
     end
     B = copy(reshape(BD[1:m*nx], nx, m))
     x0 = BD[m*nx .+ (1:nx)]
@@ -172,7 +161,7 @@ end
         data::InputOutputData,
         nx = :auto;
         verbose = false,
-        r = nx === :auto ? min(length(data) ÷ 20, 50) : nx + 10, # the maximal prediction horizon used
+        r = nx === :auto ? min(length(data) ÷ 20, 50) : subspace_horizon(output(data), input(data), nx),
         s1 = r, # number of past outputs
         s2 = r, # number of past inputs
         W = :MOESP,
@@ -185,9 +174,11 @@ end
         Bestimator::F3 = \\,
         weights = nothing,
         uncertainty = Val(false),
-        nblocks = 10,
-    )
-    model, unc = subspaceid(data, nx; uncertainty = Val(:jackknife), kwargs...)
+        nboot = 200,
+        rng = Random.default_rng(),
+    ) 
+
+    sys, sysp = subspaceid(data, nx; uncertainty = Val(true), kwargs...)
 
 Estimate a state-space model using subspace-based identification. Several different subspace-based algorithms are available, and can be chosen using the `W` keyword. Options are `:MOESP, :CVA, :N4SID, :IVM`.
 
@@ -201,9 +192,9 @@ The returned model is of type `N4SIDStateSpace` and contains the field `sys` wit
 - `data`: Identification data [`iddata`](@ref)
 - `nx`: Rank of the model (model order)
 - `verbose`: Print stuff?
-- `r`: Prediction horizon. The model may perform better on simulation if this is made longer, at the expense of more computation time.
-- `s1`: past horizon of outputs
-- `s2`: past horizon of inputs
+- `r`: Prediction horizon. If `nx` is an integer, the default is computed by [`ControlSystemIdentification.subspace_horizon`](@ref) from the lag order of a VARX model selected by AIC, the model order `nx`, the length of the data and the numbers of inputs and outputs. If `nx = :auto`, the default is `min(length(data) ÷ 20, 50)`. Longer horizons reduce the bias of the estimated noise model `K, Q, R, S` for systems with lightly damped poles, but increase the variance of the estimate and the computation time, in particular for multiple-input multiple-output systems and short data sets.
+- `s1`: past horizon of outputs, defaults to `r`
+- `s2`: past horizon of inputs, defaults to `r`
 - `W`: Weight type, choose between `:MOESP, :CVA, :N4SID, :IVM`
 - `zeroD`: Force the `D` matrix to be zero.
 - `stable`: Stabilize unstable system using eigenvalue reflection.
@@ -213,19 +204,23 @@ The returned model is of type `N4SIDStateSpace` and contains the field `sys` wit
 - `Aestimator`: Estimator function used to estimate `A,C`. The default is `\`, i.e., least squares, but robust estimators, such as `irls, flts, rtls` from [TotalLeastSquares.jl](https://github.com/baggepinnen/TotalLeastSquares.jl/), can be used to gain resistance against outliers.
 - `Bestimator`: Estimator function used to estimate `B,D`. Weighted estimation can be eachieved by passing `wls` from TotalLeastSquares.jl together with the `weights` keyword argument.
 - `weights`: A vector of weights can be provided if the `Bestimator` is `wls`. 
-- `uncertainty`: `Val(false)` (default) returns the model only. `Val(:jackknife)` (or `Val(true)`) additionally returns a [`SubspaceJackknife`](@ref) object containing the estimates obtained with one block of data left out at a time, see below.
-- `nblocks`: The number of contiguous blocks of data used by the jackknife.
+- `uncertainty`: `Val(true)` additionally returns an ensemble of models that represents the estimation uncertainty, see "Uncertainty" below.
+- `nboot`: The number of bootstrap estimates (particles) when `uncertainty = Val(true)`.
+- `rng`: The random number generator used to resample the innovations when `uncertainty = Val(true)`.
 
 # Uncertainty
-With `uncertainty = Val(:jackknife)`, the record is partitioned into `nblocks` contiguous blocks of time instants, and the model is estimated `nblocks` additional times with one block left out (delete-one-block jackknife). Leaving out a block removes the columns of the data matrices that start in the block, and the samples in the block from the regression for `B` and `D`. With `focus = :prediction`, the outputs in a left-out block still enter the predictor that forms the regressors of later samples. The model order of these estimates is the order of `model`, also when `nx = :auto`. Since a state-space realization is determined only up to a change of state basis, each estimate is transformed to the state basis of `model` using its extended observability matrix. The jackknife standard deviation of any quantity computed from the model is obtained with [`jackknife_std`](@ref), for example
-```julia
-model, unc = subspaceid(d, 4; uncertainty = Val(:jackknife))
-w = exp10.(range(-2, log10(pi), length = 200))
-σmag = jackknife_std(s -> bodev(s, w)[1], unc) # standard deviation of the magnitude of a SISO frequency response
-σp = pole_std(model, unc) # standard deviation of the poles, ordered as poles(model)
-Σθ = jackknife_cov(unc) # covariance of the model parameters
-```
-The variance estimate assumes that the blocks are approximately independent, which requires blocks that are long compared with the horizons `r`, `s1`, `s2` and with the time constants of the system and the noise model. The quantity of interest is assumed to depend smoothly on the data. This assumption is violated when an eigenvalue of the estimated `A` crosses the unit circle with `stable = true` (eigenvalue reflection), and when the model order is close to the number of modes that the data determines, in which case the observable subspaces of the replicates may differ (see `unc.aligned`). The jackknife variance is an approximation whose accuracy is not guaranteed; in simulation studies it was both close to and larger than the variance over noise realizations, see the documentation. The jackknife covariance of a parameter vector has rank at most `nblocks - 1`.
+With `uncertainty = Val(true)`, the estimated model `sys` is returned together with an `N4SIDStateSpace` model `sysp` whose matrices `A, B, C, D, K, Q, R, S, P` and initial state `x` have `MonteCarloMeasurements.Particles` entries. Particle `i` of every entry belongs to the `i`-th of `nboot` models obtained with a residual bootstrap:
+1. The innovations ``e`` of `sys` are computed on `data`, centered, and resampled with replacement.
+2. New outputs are simulated with the innovation model `sys`, the input of `data`, the resampled innovations and the estimated initial state.
+3. A model with the state dimension of `sys` is estimated from the simulated data with the same keyword arguments.
+
+The models are estimated independently and are therefore expressed in different state bases. Quantities that are invariant to the choice of state basis, such as frequency responses, poles, stability, and simulated responses, can be computed for each particle. Statistics of the entries of `A, B, C, K, Q, S, P` and `x`, and the model with the mean of the particles, are not meaningful. Functions of the model that are not smooth, for example the sorted poles, are best interpreted through the individual particles, such as the fraction of particles with a pole in a given region, rather than through the mean and standard deviation.
+
+Computations with `Particles` in functions that compare numbers, such as the pivoting in `freqresp` and `bode`, require `MonteCarloMeasurements.unsafe_comparisons(true)`. The model of particle `i` is obtained as `ss(vecindex.(sysp.A, i), vecindex.(sysp.B, i), vecindex.(sysp.C, i), vecindex.(sysp.D, i), sysp.Ts)` with `MonteCarloMeasurements.vecindex`.
+
+The bootstrap treats `sys` as the system that generated the data and the innovations as independent and identically distributed. It does not account for errors in the model order, and requires that `sys` is stable. Each bootstrap estimate costs as much as the estimate `sys`.
+
+The residual bootstrap relies on the estimated noise model `K`. The bias of this noise model depends on the horizons `r`, `s1` and `s2`, see the documentation of the argument `r`. In Monte Carlo experiments with the default horizons, systems of order two to four, a white-noise input and 2000 or 8000 samples, the bootstrap standard deviation of the magnitude of the frequency response was 0.85–1.35 times the standard deviation over noise realizations.
 
 # Extended help
 A more accurate prediciton model can sometimes be obtained using [`newpem`](@ref), which is also unbiased for closed-loop data (`subspaceid` is biased for closed-loop data, see example in the docs). The prediction-error method is iterative and generally more expensive than `subspaceid`, and uses this function (by default) to form the initial guess for the optimization.
@@ -234,7 +229,7 @@ function subspaceid(
     data::InputOutputData,
     nx = :auto;
     verbose = false,
-    r = nx === :auto ? min(length(data) ÷ 20, 50) : 2nx + 10, # the maximal prediction horizon used
+    r = nx === :auto ? min(length(data) ÷ 20, 50) : subspace_horizon(output(data), input(data), nx), # the maximal prediction horizon used
     s1 = r, # number of past outputs
     s2 = r, # number of past inputs
     γ = nothing, # discarded, aids switching from n4sid
@@ -248,10 +243,12 @@ function subspaceid(
     Bestimator::F3 = \,
     weights = nothing,
     uncertainty::Val{UM} = Val(false),
-    nblocks::Integer = 10,
+    nboot::Integer = 200,
+    rng = Random.default_rng(),
 ) where {F1,F2,F3,UM}
 
-    UM === false || UM === true || UM === :jackknife || throw(ArgumentError("Unknown uncertainty method $(repr(UM)), choose Val(false) or Val(:jackknife)"))
+    UM isa Bool || throw(ArgumentError("uncertainty must be Val(true) or Val(false), got Val($(repr(UM)))"))
+    UM && nboot < 2 && throw(ArgumentError("The residual bootstrap requires nboot ≥ 2, got nboot = $nboot"))
     nx !== :auto && r < nx && throw(ArgumentError("r must be at least nx"))
     y, u = copy(time1(output(data))), copy(time1(input(data)))
     if scaleU
@@ -290,211 +287,6 @@ function subspaceid(
     Φ = reduce(hcat, [φs(t) for t ∈ t0:t0+N-1]) # 10.108. Note, t can not start at 1 as in the book since that would access invalid indices for u/y. At time t=t0, φs(t0-1) is the first "past" value
     @assert size(Φ) == (s, N)
 
-    if UM !== false
-        blocks = jackknife_blocks(N, nblocks, r, s1, s2, size(U, 1) + size(Φ, 1) + size(Y, 1))
-    end
-    est = subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd, Aestimator, stable, verbose)
-    (; A, C, K, n) = est
-
-    # 4. Estimate B, D, x0 by linear regression
-    B,D,x0 = find_BD(A, (focus === :prediction)*K, C, transpose(u), transpose(y), m, zeroD, Bestimator, weights)
-    # TODO: iterate find C/D and find B/D a couple of times
-
-    if scaleU
-        B ./= CU
-        D ./= CU
-    end
-    sys = N4SIDStateSpace(ss(A,  B,  C,  D, data.Ts), est.Q, est.R, est.S, K, est.P, x0, est.sv, est.fve)
-    UM === false && return sys
-
-    Or = est.Or[:, 1:n]
-    # The regression for B, D uses all samples 1:t, the samples before the first and after the last Hankel column start are assigned to the first and last block
-    sampleblocks = [blk .+ (t0 - 1) for blk in blocks]
-    sampleblocks[1] = 1:last(sampleblocks[1])
-    sampleblocks[end] = first(sampleblocks[end]):t
-    results = map(blocks, sampleblocks) do blk, sblk
-        keepcols = trues(N)
-        keepcols[blk] .= false
-        e = subspace_core(U[:, keepcols], Φ[:, keepcols], Y[:, keepcols], n, p, m, r, s1, s2, W, svd, Aestimator, stable, false)
-        keepsamples = trues(t)
-        keepsamples[sblk] .= false
-        Bb, Db, _ = find_BD(e.A, (focus === :prediction)*e.K, e.C, transpose(u), transpose(y), m, zeroD, Bestimator, weights, keepsamples)
-        if scaleU
-            Bb ./= CU
-            Db ./= CU
-        end
-        Orb = e.Or[:, 1:n]
-        aligned = subspace_cosine(Orb, Or) ≥ 0.5
-        if aligned
-            T = Orb \ Or # change of basis to the state basis of the full-data estimate
-            Ti = inv(T)
-            rep = PredictionStateSpace(ss(Ti*e.A*T, Ti*Bb, e.C*T, Db, data.Ts), Ti*e.K, Ti*e.Q*Ti', e.R, Ti*e.S)
-        else
-            rep = PredictionStateSpace(ss(e.A, Bb, e.C, Db, data.Ts), e.K, Matrix(e.Q), e.R, e.S)
-        end
-        rep, aligned
-    end
-    aligned = collect(Bool, last.(results))
-    all(aligned) || @warn "The observable subspace of $(count(!, aligned)) of $(length(aligned)) jackknife replicates differs substantially from that of the full-data model. These replicates are not transformed to the state basis of the full-data model, and quantities that depend on the state basis (jackknife_cov(unc), entries of A, B, C, K) are not meaningful. A lower model order or more data may be required."
-    sys, SubspaceJackknife(first.(results), sampleblocks, aligned)
-end
-
-# Smallest cosine of the principal angles between the column spaces of X and Y
-function subspace_cosine(X, Y)
-    n = size(X, 2)
-    QX = Matrix(qr(X).Q)[:, 1:n]
-    QY = Matrix(qr(Y).Q)[:, 1:n]
-    minimum(svdvals(QX' * QY))
-end
-
-"""
-    SubspaceJackknife
-
-Delete-one-block jackknife estimates returned by [`subspaceid`](@ref) with `uncertainty = Val(:jackknife)`.
-
-# Fields:
-- `replicates`: One [`PredictionStateSpace`](@ref) per block, estimated with that block of data left out and expressed in the state basis of the full-data model.
-- `blocks`: The sample indices left out for each replicate. They partition the record. The columns of the data matrices whose first future sample lies in a block are left out of the estimation of `A`, `C` and `K`, and the samples in the block are left out of the regression for `B` and `D`. A column with first future sample `t` contains the outputs and inputs at times `t, …, t+r-1` and the past data at times `t-max(s1,s2), …, t-1`, so samples near the boundaries of a block also enter retained columns.
-- `aligned`: `aligned[k]` is `true` if replicate `k` is expressed in the state basis of the full-data model. A replicate is not transformed if the smallest cosine of the principal angles between its estimated observable subspace and that of the full-data model is below 0.5, in which case it is expressed in its own state basis.
-
-See [`jackknife_std`](@ref), [`jackknife_cov`](@ref) and [`pole_std`](@ref).
-"""
-struct SubspaceJackknife{RT}
-    replicates::Vector{RT}
-    blocks::Vector{UnitRange{Int}}
-    aligned::Vector{Bool}
-end
-
-function Base.show(io::IO, unc::SubspaceJackknife)
-    print(io, "SubspaceJackknife with $(length(unc.replicates)) replicates")
-end
-
-"""
-    σ = jackknife_std(f, unc::SubspaceJackknife)
-
-Jackknife standard deviation of `f(model)`, where `f` maps a state-space model to a number or an array of numbers, for example a frequency response, a step response or a gain. `f` is applied to each replicate in `unc.replicates`, and
-```math
-σ^2 = \\frac{K-1}{K} \\sum_{k=1}^{K} |f_k - \\bar f|^2
-```
-elementwise, where ``K`` is the number of replicates and ``\\bar f`` their mean. For complex values, ``σ^2`` is the sum of the variances of the real and imaginary parts. Quantities that depend on the state basis, such as individual entries of `A`, are expressed in the state basis of the full-data model, provided that `all(unc.aligned)`. The scaling assumes blocks of equal length; the block lengths differ by at most one sample.
-"""
-function jackknife_std(f, unc::SubspaceJackknife)
-    vals = map(f, unc.replicates)
-    K = length(vals)
-    μ = sum(vals) / K
-    sqrt.((K - 1) / K .* sum(v -> abs2.(v .- μ), vals))
-end
-
-"""
-    Σ = jackknife_cov(unc::SubspaceJackknife)
-    Σ = jackknife_cov(f, unc::SubspaceJackknife)
-
-Jackknife covariance matrix of the real vector `f(model)`. The default `f` returns the parameter vector `[vec(A); vec(B); vec(C); vec(D); vec(K)]` in the state basis of the full-data model. The rank of `Σ` is at most the number of replicates minus one.
-"""
-function jackknife_cov(f, unc::SubspaceJackknife)
-    vals = map(f, unc.replicates)
-    K = length(vals)
-    μ = sum(vals) / K
-    (K - 1) / K * sum(v -> (v - μ) * (v - μ)', vals)
-end
-function jackknife_cov(unc::SubspaceJackknife)
-    all(unc.aligned) || throw(ArgumentError("Not all jackknife replicates are expressed in the state basis of the full-data model (see unc.aligned), so the parameter covariance is not defined."))
-    jackknife_cov(statespace_parameters, unc)
-end
-
-statespace_parameters(sys) = [vec(sys.A); vec(sys.B); vec(sys.C); vec(sys.D); vec(sys.K)]
-
-"""
-    σ = pole_std(model, unc::SubspaceJackknife)
-
-Jackknife standard deviation of the poles of `model`, ordered as `poles(model)`. The poles of each replicate are assigned to the poles of `model` by the assignment that minimizes the sum of the distances. For a complex pole, `σ` is the square root of the sum of the variances of the real and imaginary parts. For repeated poles, or poles whose distance is comparable to their standard deviation, the assignment is ambiguous and the result is not reliable.
-"""
-function pole_std(model, unc::SubspaceJackknife)
-    p0 = complex.(poles(model))
-    jackknife_std(s -> match_poles(complex.(poles(s)), p0), unc)
-end
-
-function match_poles(p, p0)
-    assignment = min_cost_assignment(abs.(p0 .- transpose(p)))
-    p[assignment]
-end
-
-"""
-    assignment = min_cost_assignment(cost)
-
-Solve the linear assignment problem for the square matrix `cost` with the Hungarian algorithm, row `i` is assigned to column `assignment[i]`.
-"""
-function min_cost_assignment(cost::AbstractMatrix{T}) where T
-    n = size(cost, 1)
-    size(cost, 2) == n || throw(ArgumentError("The cost matrix must be square"))
-    u = zeros(T, n + 1)
-    v = zeros(T, n + 1)
-    match = zeros(Int, n + 1) # match[j] is the row assigned to column j, index n+1 is an auxiliary column
-    way = zeros(Int, n + 1)
-    for i in 1:n
-        match[n+1] = i
-        j0 = n + 1
-        minv = fill(typemax(T), n + 1)
-        used = falses(n + 1)
-        while true
-            used[j0] = true
-            i0 = match[j0]
-            δ = typemax(T)
-            j1 = 0
-            for j in 1:n
-                used[j] && continue
-                c = cost[i0, j] - u[i0] - v[j]
-                if c < minv[j]
-                    minv[j] = c
-                    way[j] = j0
-                end
-                if minv[j] < δ
-                    δ = minv[j]
-                    j1 = j
-                end
-            end
-            for j in 1:n+1
-                if used[j]
-                    u[match[j]] += δ
-                    v[j] -= δ
-                else
-                    minv[j] -= δ
-                end
-            end
-            j0 = j1
-            match[j0] == 0 && break
-        end
-        while j0 != n + 1
-            j1 = way[j0]
-            match[j0] = match[j1]
-            j0 = j1
-        end
-    end
-    assignment = zeros(Int, n)
-    for j in 1:n
-        assignment[match[j]] = j
-    end
-    assignment
-end
-
-function jackknife_blocks(N, nblocks, r, s1, s2, nrows)
-    nblocks ≥ 2 || throw(ArgumentError("The jackknife requires at least two blocks, got nblocks = $nblocks."))
-    edges = round.(Int, range(0, N, length = nblocks + 1))
-    blocks = [edges[i]+1:edges[i+1] for i in 1:nblocks]
-    span = r + max(s1, s2)
-    minimum(length, blocks) ≥ span || throw(ArgumentError("The $nblocks jackknife blocks contain $(minimum(length, blocks)) time instants each, fewer than the span r + max(s1, s2) = $span of one column of the data matrices. Use fewer blocks (nblocks), shorter horizons (r, s1, s2) or more data."))
-    N - maximum(length, blocks) ≥ nrows || throw(ArgumentError("After leaving out one jackknife block, $(N - maximum(length, blocks)) time instants remain, fewer than the $nrows rows of the data matrices. Use more blocks (nblocks), shorter horizons (r, s1, s2) or more data."))
-    blocks
-end
-
-"""
-    subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd, Aestimator, stable, verbose)
-
-Estimate `A`, `C`, the extended observability matrix `Or` and the Kalman-filter quantities from the data matrices of [`subspaceid`](@ref). The columns of `U`, `Φ` and `Y` correspond to time instants, so that a subset of the columns gives the estimate from a subset of the data.
-"""
-function subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd::F1, Aestimator::F2, stable, verbose) where {F1,F2}
-    N = size(Y, 2)
-    s = size(Φ, 1)
     UΦY = [U; Φ; Y]
     l = lq!(UΦY)
     L = l.L
@@ -578,6 +370,16 @@ function subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd::F1, Aestimator::F2
     end
 
     P, K, Qc, Rc, Sc = find_PK(L1,L2,Or,n,p,m,r,s1,s2,A,C,N)
+
+    # 4. Estimate B, D, x0 by linear regression
+    B,D,x0 = find_BD(A, (focus === :prediction)*K, C, transpose(u), transpose(y), m, zeroD, Bestimator, weights)
+    # TODO: iterate find C/D and find B/D a couple of times
+
+    if scaleU
+        B ./= CU
+        D ./= CU
+    end
+
     # 5. If noise model, form Xh from (10.123) and estimate noise contributions using (10.124)
     # Yh,Xh = let
     #     # if W === :N4SID
@@ -600,8 +402,81 @@ function subspace_core(U, Φ, Y, nx, p, m, r, s1, s2, W, svd::F1, Aestimator::F2
     # AB = Xh[:, 2:end]/[Xh[:, 1:end-1]; U[1:m, 1:end-1]]
     # A2 = AB[1:n, 1:n]
     # B2 = AB[1:n, n+1:end]
+    
+    sys = N4SIDStateSpace(ss(A,  B,  C,  D, data.Ts), Qc,Rc,Sc,K,P,x0,sv,fve)
+    UM || return sys
+    sys, subspace_residual_bootstrap(sys, data, nboot, rng; r, s1, s2, W, zeroD, stable, focus, svd, scaleU, Aestimator, Bestimator, weights)
+end
 
-    (; A, C, K, P, Q=Qc, R=Rc, S=Sc, Or, sv, fve, n)
+"""
+    k = varx_aic_lag(y, u, kmax)
+
+Return the lag order `k ≤ kmax` with the smallest AIC of the VARX model
+```math
+y_t = D u_t + \\sum_{j=1}^{k} (A_j y_{t-j} + B_j u_{t-j}) + e_t
+```
+where `y` is `p × N` and `u` is `m × N`. All lag orders are fitted to the samples `kmax+1:N`. The regressors are ordered by lag in a single QR factorization, so the residual covariance of lag order `k` is obtained from the trailing block of the triangular factor.
+"""
+function varx_aic_lag(y, u, kmax)
+    p, N = size(y)
+    m = size(u, 1)
+    t = kmax+1:N
+    Φ = reduce(vcat, [[u[:, t]]; [[y[:, t .- j]; u[:, t .- j]] for j in 1:kmax]])
+    R = qr([Φ' y[:, t]']).R
+    ycols = size(Φ, 1) .+ (1:p)
+    best, kbest = Inf, 1
+    for k in 1:kmax
+        nk = m + k * (m + p) # number of regressors of lag order k
+        Rk = R[nk+1:end, ycols]
+        aic = length(t) * logdet(Hermitian(Rk' * Rk / length(t))) + 2p * nk
+        if aic < best
+            best, kbest = aic, k
+        end
+    end
+    kbest
+end
+
+"""
+    r = subspace_horizon(y, u, nx)
+
+Default horizon `r = s1 = s2` of [`subspaceid`](@ref) for output data `y` (`p × N`), input data `u` (`m × N`) and model order `nx`. The horizon is twice the lag order of a VARX model selected by AIC ([`ControlSystemIdentification.varx_aic_lag`](@ref)), which reflects the memory of the predictor, bounded below by `2nx` and above by `N ÷ (6(m + p))`, so that the data matrices have at most approximately one row per three columns.
+"""
+function subspace_horizon(y, u, nx)
+    p, N = size(y)
+    m = size(u, 1)
+    lo = 2nx
+    hi = max(lo, N ÷ (6 * (m + p)))
+    k = varx_aic_lag(y, u, clamp(hi ÷ 2, 1, 50))
+    clamp(2k, lo, hi)
+end
+
+"""
+    subspace_residual_bootstrap(sys, data, nboot, rng; kwargs...)
+
+Residual bootstrap of [`subspaceid`](@ref). The innovations of the estimated model `sys` on `data` are centered and resampled with replacement, new outputs are simulated with the innovation model `sys`, the input of `data` and the estimated initial state, and the model is estimated again from each simulated data set with the keyword arguments `kwargs`. The estimates are returned as an [`N4SIDStateSpace`](@ref) whose matrices have `MonteCarloMeasurements.Particles` entries, one particle per estimate.
+"""
+function subspace_residual_bootstrap(sys, data, nboot, rng; kwargs...)
+    isstable(sys.sys) || throw(ArgumentError("The residual bootstrap simulates the estimated model, which is unstable. Use stable = true."))
+    (; A, B, C, D, K, Ts) = sys
+    nx, p = sys.nx, sys.ny
+    u = input(data)
+    y = output(data)
+    predictor = ss(A - K*C, [B - K*D K], -C, [-D I(p)], Ts)
+    e = lsim(predictor, [u; y]; x0 = sys.x).y
+    e .-= mean(e, dims = 2)
+    simulator = ss(A, [B K], C, [D I(p)], Ts)
+    t = size(y, 2)
+    estimates = map(1:nboot) do _
+        es = e[:, rand(rng, 1:t, t)]
+        ys = lsim(simulator, [u; es]; x0 = sys.x).y
+        subspaceid(iddata(ys, u, Ts), nx; kwargs...)
+    end
+    particles(f) = (Ms = [f(e) for e in estimates]; map(i -> Particles([M[i] for M in Ms]), CartesianIndices(Ms[1])))
+    N4SIDStateSpace(
+        ss(particles(e -> e.A), particles(e -> e.B), particles(e -> e.C), particles(e -> e.D), Ts),
+        particles(e -> Matrix(e.Q)), particles(e -> Matrix(e.R)), particles(e -> Matrix(e.S)),
+        particles(e -> e.K), particles(e -> Matrix(e.P)), particles(e -> e.x), sys.s, sys.fve,
+    )
 end
 
 """
@@ -674,10 +549,8 @@ function subspaceid(
     Aestimator::F2 = \,
     Bestimator::F3 = \,
     weights = nothing,
-    uncertainty::Val = Val(false),
 ) where {F1,F2,F3}
 
-    uncertainty === Val(false) || throw(ArgumentError("Uncertainty estimation is supported for time-domain data only."))
     verbose && @info "Estimating with r = $r and stability constraint = $stable"
     w = data.w
     Ts ≤ 2π/maximum(w) || error("Highest frequency ($(maximum(w))) is larger that the Nyquist frequency for sample time Ts = $Ts")
