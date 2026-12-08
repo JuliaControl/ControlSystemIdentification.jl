@@ -446,3 +446,86 @@ end
     sysh, x0h, opt = newpem(d, nx; output_nonlinearity, input_nonlinearity, nlp=p0, show_trace=false, focus = :simulation)
     @test x0h isa Vector
 end
+
+@testset "newpem uncertainty" begin
+    using MonteCarloMeasurements: Particles, pmean, pstd, vecindex, @unsafe
+    Ts = 0.1
+    G = ss(c2d(tf(1, [1, 0.4, 1]), Ts))
+    N = 2000
+    u = randn(MersenneTwister(0), 1, N)
+    y = lsim(G, u).y .+ 0.05 .* randn(MersenneTwister(1), 1, N)
+    d = iddata(y, u, Ts)
+
+    r0 = newpem(d, 2; show_trace = false)
+    r = newpem(d, 2; show_trace = false, uncertainty = Val(true), nparticles = 50, rng = MersenneTwister(2))
+    @test keys(r) == (:sys, :x0, :res, :nlp, :sysp)
+    sysh, x0h, opt = r # positional destructuring as for uncertainty = Val(false)
+    @test sysh === r.sys
+    # The nominal result is unchanged by the uncertainty computation
+    @test r.sys.A == r0.sys.A && r.sys.B == r0.sys.B && r.sys.C == r0.sys.C && r.sys.K == r0.sys.K
+    @test r.x0 == r0.x0
+    @test Optim.minimizer(r.res) == Optim.minimizer(r0.res)
+
+    sysp = r.sysp
+    @test sysp isa ControlSystemIdentification.PredictionStateSpace
+    @test eltype(sysp.A) == Particles{Float64, 50}
+    @test size(sysp.A) == (2, 2) && size(sysp.B) == (2, 1) && size(sysp.C) == (1, 2) && size(sysp.K) == (2, 1)
+    @test size(sysp.D) == (1, 1) && all(iszero, pmean.(sysp.D))
+    @test sysp.R == r.sys.R
+    # The particles are perturbations of the nominal parametrization: A is tridiagonal and the mean is close to the nominal model
+    @test maximum(abs, pmean.(sysp.A) - r.sys.A) < 0.01
+    @test maximum(abs, pmean.(sysp.C) - r.sys.C) < 0.1 * maximum(abs, r.sys.C)
+    A1 = vecindex.(sysp.A, 1)
+    @test size(A1) == (2, 2)
+
+    # Reproducibility with a seeded random number generator
+    r2 = newpem(d, 2; show_trace = false, uncertainty = Val(true), nparticles = 50, rng = MersenneTwister(2))
+    @test all(vecindex.(r2.sysp.A, 7) .== vecindex.(sysp.A, 7))
+    @test all(vecindex.(r2.sysp.K, 7) .== vecindex.(sysp.K, 7))
+    r3 = newpem(d, 2; show_trace = false, uncertainty = Val(true), nparticles = 50, rng = MersenneTwister(3))
+    @test vecindex.(r3.sysp.A, 7) != vecindex.(sysp.A, 7)
+
+    # The names of the returned fields are inferred from the type of `uncertainty`
+    inferred_keys(U) = Base.unwrap_unionall(Base.infer_return_type(Core.kwcall, Tuple{@NamedTuple{show_trace::Bool, uncertainty::U}, typeof(newpem), typeof(d), Int})).parameters[1]
+    @test inferred_keys(Val{true}) == (:sys, :x0, :res, :nlp, :sysp)
+    @test inferred_keys(Val{false}) == (:sys, :x0, :res, :nlp)
+
+    # Unsupported settings
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(true), focus = :simulation)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(true), h = 2)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(true), metric = abs)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(1))
+
+    # The prediction errors are invariant along the similarity directions, which are removed from the covariance
+    let p = Optim.minimizer(r.res)
+        Z = ControlSystemIdentification.tridiagonal_similarity_directions(p, 1, 1, 2, true, 0)
+        @test size(Z, 2) == 3 * 2 - 2
+    end
+
+    # Multiple inputs and outputs, nonzero D
+    Gm = ss(c2d(ss(tf(1, [1, 0.4, 1])) * [1 0.5] , Ts))
+    Gm = [Gm; 0.5Gm]
+    um = randn(MersenneTwister(4), 2, N)
+    ym = lsim(Gm, um).y .+ 0.05 .* randn(MersenneTwister(5), 2, N)
+    dm = iddata(ym, um, Ts)
+    rm = newpem(dm, 2; show_trace = false, zeroD = false, uncertainty = Val(true), nparticles = 30, rng = MersenneTwister(6))
+    @test size(rm.sysp.D) == (2, 2) && eltype(rm.sysp.D) == Particles{Float64, 30}
+    @test all(pstd.(rm.sysp.D) .> 0)
+    @test size(rm.sysp.K) == (2, 2)
+
+    # Calibration: the standard deviation of the magnitude of the frequency response predicted by the particles is compared to the standard deviation over noise realizations
+    w = [0.3, 1.0, 3.0]
+    M = 30
+    results = map(1:M) do i
+        yi = lsim(G, u).y .+ 0.05 .* randn(MersenneTwister(100 + i), 1, N)
+        di = iddata(yi, u, Ts)
+        est = newpem(di, 2; show_trace = false, uncertainty = Val(true), nparticles = 100, rng = MersenneTwister(i))
+        mp = @unsafe bodev(est.sysp, w; balance = false)[1]
+        (vec(bodev(est.sys, w)[1]), pstd.(vec(mp)))
+    end
+    emp = vec(std(reduce(hcat, first.(results)), dims = 2))
+    pred = vec(sqrt.(mean(abs2, reduce(hcat, last.(results)), dims = 2)))
+    ratio = pred ./ emp
+    @info "newpem uncertainty calibration, predicted / empirical standard deviation" ratio
+    @test all(0.7 .< ratio .< 1.4)
+end

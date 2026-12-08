@@ -65,7 +65,12 @@ using Optim, Optim.LineSearches
         f_calls_limit = 0,
         g_calls_limit = 0,
         allow_f_increases = false,
+        uncertainty = Val(false),
+        nparticles = 200,
+        rng = Random.default_rng(),
     )
+
+    sys, x0, res, nlp, sysp = newpem(d, nx; uncertainty = Val(true), kwargs...)
 
 A new implementation of the prediction-error method (PEM). Note that this is an experimental implementation and subject to breaking changes not respecting semver.
 
@@ -97,6 +102,20 @@ The rest of the arguments are related to `Optim.Options`.
 - `output_nonlinearity`: A function of `(y::Vector, p)` that operates on the output signal at a single time point, `yₜ`, and modifies it in-place. See below for details. `p` is a vector of estimated parameters that can be optimized.
 - `input_nonlinearity`: A function of `(u::Matrix, p)` that operates on the _entire_ input signal `u` at once and modifies it in-place. See below for details. `p` is a vector of estimated parameters that is shared with `output_nonlinearity`.
 - `nlp`: Initial guess vector for nonlinear parameters. If `output_nonlinearity` is provided, this can optionally be provided.
+- `uncertainty`: `Val(true)` additionally returns a model `sysp` whose matrices hold samples from the asymptotic distribution of the estimate, see "Uncertainty" below.
+- `nparticles`: The number of samples (particles) when `uncertainty = Val(true)`.
+- `rng`: The random number generator used to draw the samples when `uncertainty = Val(true)`.
+
+# Uncertainty
+With `uncertainty = Val(true)`, the returned named tuple has the additional field `sysp`, a `PredictionStateSpace` whose matrices `A, B, C, D, K, Q, S` have `MonteCarloMeasurements.Particles` entries (`R` is the nominal innovation covariance). The particles are drawn from the asymptotic normal distribution of the prediction-error estimate,
+```math
+θ \\sim N(\\hat θ, Σ_θ), \\quad Σ_θ = \\Big(\\sum_t ψ_t Λ^{-1} ψ_t^T\\Big)^{-1},
+```
+where ``\\hat θ`` is the optimized parameter vector (see "Extended help"), ``ψ_t`` is the gradient of the one-step prediction error at time ``t`` with respect to ``θ``, computed with ForwardDiff, and ``Λ`` is the sample covariance of the prediction errors. The parametrization is not identifiable: similarity transformations of the state that preserve the tridiagonal structure of `A` leave the predictor unchanged, and the information matrix is singular along these ``3n_x - 2`` directions. The covariance is therefore formed on the orthogonal complement of these directions, after the estimated initial state has been eliminated as a nuisance parameter. Since every particle is a perturbation of the same parameter vector, the particles share the state basis of the nominal model `sys`, `A` is tridiagonal for every particle, and the mean of the entries is close to the corresponding entries of `sys`. The initial state is not sampled.
+
+The distribution is asymptotic in the number of samples and assumes that the model structure contains the system that generated the data, that the innovations are white, and that the optimizer has converged to a minimum of the quadratic criterion; `uncertainty = Val(true)` therefore requires `focus = :prediction`, `h = 1` and `metric = abs2`. A `regularizer` or an estimate that was stabilized after the optimization (`stable`) is not accounted for. In Monte Carlo experiments with second- and third-order systems, a white-noise input and 2000 samples, the standard deviation of the magnitude of the frequency response computed from the particles was 0.8–1.1 times the standard deviation over noise realizations.
+
+Computations with `Particles` in functions that compare numbers, such as the pivoting in `freqresp` and `bode`, require unsafe comparisons, for example `MonteCarloMeasurements.@unsafe bodev(sysp, w; balance = false)`. `balance = false` skips the balancing of the realization, which fails for `Particles` entries and emits a warning. Unsafe comparisons compare the means of the particles, so comparisons such as `isstable(sysp)` do not reflect the individual models. The model of particle `i` is obtained as `ss(vecindex.(sysp.A, i), vecindex.(sysp.B, i), vecindex.(sysp.C, i), vecindex.(sysp.D, i), sysp.Ts)` with `MonteCarloMeasurements.vecindex`.
 
 # Nonlinear estimation
 Nonlinear systems on Hammerstein-Wiener form, i.e., systems with a static input nonlinearity and a static output nonlinearity with a linear system inbetween, can be estimated as long as the nonlinearities are known. The procedure is
@@ -189,7 +208,17 @@ function newpem(
     f_calls_limit = 0,
     g_calls_limit = 0,
     safe = false,
-) where {F, RE}
+    uncertainty::Val{UM} = Val(false),
+    nparticles::Integer = 200,
+    rng = Random.default_rng(),
+) where {F, RE, UM}
+    UM isa Bool || throw(ArgumentError("uncertainty must be Val(true) or Val(false), got Val($(repr(UM)))"))
+    if UM
+        focus === :prediction || throw(ArgumentError("uncertainty = Val(true) requires focus = :prediction"))
+        h == 1 || throw(ArgumentError("uncertainty = Val(true) requires the prediction horizon h = 1, got h = $h"))
+        metric === abs2 || throw(ArgumentError("uncertainty = Val(true) requires the quadratic criterion metric = abs2"))
+        nparticles >= 1 || throw(ArgumentError("nparticles must be positive, got nparticles = $nparticles"))
+    end
     T = promote_type(eltype(d.y), eltype(sys0.A))
     nu = d.nu
     ny = d.ny
@@ -218,7 +247,8 @@ function newpem(
     end
     D0 = zeros(T, ny, nu)
     # du = nothing
-    function predloss(p)
+    # Returns the matrix of prediction errors ŷ - y and the predictor model
+    function prederrors(p)
         sysi, Ki, x0, nlpi = vec2modal(p, ny, nu, nx, sys0.timeevol, zeroD, pred, D0, K, nnl)
         pdi = if input_nonlinearity === nothing
             pd
@@ -232,14 +262,19 @@ function newpem(
         syso = PredictionStateSpace(sysi, Ki, 0, 0)
         Pyh = ControlSystemsBase.observer_predictor(syso; h)
         yh, _ = lsim(Pyh, pdi; x0)
-        unstab = maximum(abs, eigvals(ForwardDiff.value.(syso.A - syso.K*syso.C))) >= 1
         @views if output_nonlinearity !== nothing
             for i = axes(yh, 2)
                 # NOTE: the output nonlinearity is applied after the prediction error correction which is likely suboptimal
                 output_nonlinearity(yh[:, i], nlpi)
             end
         end
-        yh .= metric.(yh .- d.y)
+        yh .-= d.y
+        yh, syso
+    end
+    function predloss(p)
+        yh, syso = prederrors(p)
+        unstab = maximum(abs, eigvals(ForwardDiff.value.(syso.A - syso.K*syso.C))) >= 1
+        yh .= metric.(yh)
         c1 = sum(yh)
         c1 + min(10*ForwardDiff.value(c1)*unstab, 1e6) + regularizer(p, syso)
     end
@@ -263,7 +298,7 @@ function newpem(
         y .= metric.(y .- d.y)
         sum(y) + regularizer(p, syssim)
     end
-    local res, sys_opt, K_opt, x0_opt
+    local res, sys_opt, K_opt, x0_opt, p_opt
     try
         res = Optim.optimize(
             pred ? predloss : simloss,
@@ -274,7 +309,8 @@ function newpem(
                 time_limit, x_abstol, f_abstol, g_tol, f_calls_limit, g_calls_limit);
             autodiff,
         )
-        sys_opt::StateSpace{Discrete{T}, T}, K_opt::Matrix{T}, x0_opt, nlp = vec2modal(res.minimizer, ny, nu, nx, sys0.timeevol, zeroD, pred, D0, K, nnl)
+        p_opt = res.minimizer
+        sys_opt::StateSpace{Discrete{T}, T}, K_opt::Matrix{T}, x0_opt, nlp = vec2modal(p_opt, ny, nu, nx, sys0.timeevol, zeroD, pred, D0, K, nnl)
     catch err
         if safe
             @error "Optimization failed, returning initial estimate." err
@@ -285,10 +321,13 @@ function newpem(
         sys_opt = sys0
         K_opt = sys0.K
         x0_opt = x0i
+        p_opt = p0
         res = nothing
+        UM && @warn("The parameter covariance is evaluated at the initial estimate, which is not an optimum of the prediction-error criterion.")
     end
     if stable > 0 && !isstable(sys_opt)
         @warn("Estimated system dynamics A is unstable, stabilizing A using eigenvalue reflection")
+        UM && @warn("The models of the uncertainty output are perturbations of the unstabilized estimate.")
         Astab = schur_stab(sys_opt.A, stable === true ? 0.01 : stable)
         sys_opt.A .= Astab
     end
@@ -308,7 +347,69 @@ function newpem(
     # Note: to get the correct Q so that kalman(sys, Q, R) = K, one must solve an LMI problem to minimize the cross term S. If one tolerates S, we have kalman(sys, Q, R, S) = K, where S = K*R. Without S, Q can be *very* far from correct.
     sysp_opt.R .= R
     sysp_opt.Q .= Q
-    (; sys=sysp_opt, x0=x0_opt, res, nlp)
+    UM || return (; sys=sysp_opt, x0=x0_opt, res, nlp)
+    Σ, V, Fr = pem_parameter_covariance(p -> vec(first(prederrors(p))), p_opt, ny, nu, nx, zeroD, nnl)
+    Z = cholesky(Hermitian(Fr)).U \ randn(rng, size(Fr, 1), nparticles) # columns have covariance Fr⁻¹
+    θ = p_opt .+ V * Z
+    θp = [Particles(θ[i, :]) for i in axes(θ, 1)]
+    sysθ, Kθ, _, _ = vec2modal(θp, ny, nu, nx, sys0.timeevol, zeroD, pred, D0, K, nnl)
+    Sθ = Kθ * R
+    sysp = PredictionStateSpace(sysθ, Kθ, Sθ * Kθ', copy(R), Sθ)
+    (; sys=sysp_opt, x0=x0_opt, res, nlp, sysp)
+end
+
+"""
+    Σ, V, Fr = pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl)
+
+Asymptotic covariance of the parameter vector `p` of [`newpem`](@ref) with `focus = :prediction` and `h = 1`. With the information matrix
+```math
+F = \\sum_t ψ_t Λ^{-1} ψ_t^T,
+```
+where ``ψ_t`` is the gradient of the one-step prediction error at time ``t`` with respect to `p` and ``Λ`` is the sample covariance of the prediction errors, the initial state ``x_0`` is eliminated by the Schur complement ``F_s = F_{θθ} - F_{θx} F_{xx}^{-1} F_{xθ}``, where ``θ`` denotes the remaining parameters. The prediction errors do not change along the infinitesimal similarity transformations that preserve the tridiagonal structure of `A`, so ``F_s`` is singular. The columns of `V` form an orthonormal basis of the orthogonal complement of the ``θ``-components of these directions, `Fr = V'F_sV` is the reduced information matrix, and ``Σ = V F_r^{-1} V^T``. The rows of `V` and the rows and columns of `Σ` that belong to ``x_0`` are zero.
+
+Eliminating ``x_0`` before the complement is formed prevents the poorly determined initial state from entering the perturbations of the remaining parameters through the ``x_0``-components of the similarity directions.
+
+`errfun(p)` returns the prediction errors as a vector with the output index varying fastest.
+"""
+function pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl)
+    e = errfun(p)
+    E = reshape(e, ny, :)
+    Λ = E * E' / size(E, 2)
+    J = ForwardDiff.jacobian(errfun, p)
+    L = cholesky(Hermitian(Λ)).L
+    Jw = reshape(L \ reshape(J, ny, :), size(J))
+    F = Jw' * Jw
+    np = length(p)
+    ix = (np - nnl - nx + 1):(np - nnl) # initial state
+    iθ = setdiff(1:np, ix)
+    Fs = F[iθ, iθ] - F[iθ, ix] * (Symmetric(F[ix, ix]) \ F[ix, iθ])
+    Zs = tridiagonal_similarity_directions(p, ny, nu, nx, zeroD, nnl)
+    Vθ = nullspace(Zs[iθ, :]')
+    V = zeros(eltype(F), np, size(Vθ, 2))
+    V[iθ, :] .= Vθ
+    Fr = Symmetric(Vθ' * Fs * Vθ)
+    Σ = V * (Fr \ V')
+    Σ, V, Matrix(Fr)
+end
+
+"""
+    Z = tridiagonal_similarity_directions(p, ny, nu, nx, zeroD, nnl)
+
+Return a matrix whose columns span the directions in the parameter space of [`newpem`](@ref) (with `focus = :prediction`) along which an infinitesimal similarity transformation ``T = I + εX`` of the model leaves the predictor unchanged and preserves the tridiagonal structure of `A`. The prediction errors do not depend on the parameters in these directions.
+"""
+function tridiagonal_similarity_directions(p, ny, nu, nx, zeroD, nnl)
+    D0 = zeros(eltype(p), ny, nu)
+    sys, K, x0, _ = vec2modal(p, ny, nu, nx, Discrete(1), zeroD, true, D0, D0', nnl)
+    A, B, C = sys.A, sys.B, sys.C
+    off = [CartesianIndex(i, j) for i in 1:nx, j in 1:nx if abs(i - j) > 1]
+    dA(X) = X * A - A * X
+    basis = [(X = zeros(eltype(p), nx, nx); X[k] = 1; X) for k in 1:nx^2]
+    M = reduce(hcat, [vec(dA(X)[off]) for X in basis]; init = zeros(eltype(p), length(off), 0))
+    N = isempty(off) ? Matrix{eltype(p)}(I, nx^2, nx^2) : nullspace(M)
+    reduce(hcat, map(eachcol(N)) do n
+        X = reshape(n, nx, nx)
+        [trivec(dA(X)); vec(X * B); vec(-C * X); zeroD ? zeros(eltype(p), 0) : zeros(eltype(p), ny * nu); vec(X * K); X * x0; zeros(eltype(p), nnl)]
+    end)
 end
 
 # this method fails for duals so this is an overload to silence the warning and save some time

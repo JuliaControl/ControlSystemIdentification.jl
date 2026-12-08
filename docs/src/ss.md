@@ -189,6 +189,17 @@ The algorithm has several options:
 
 See the docstring of [`newpem`](@ref) for additional arguments and more details.
 
+### Uncertainty estimates for `newpem`
+With the keyword argument `uncertainty = Val(true)`, [`newpem`](@ref) additionally returns a model `sysp` whose matrices have `Particles` entries drawn from the asymptotic normal distribution of the prediction-error estimate. The covariance of this distribution is the inverse of the information matrix ``\sum_t ψ_t Λ^{-1} ψ_t^T``, where ``ψ_t`` is the gradient of the one-step prediction error with respect to the parameters and ``Λ`` is the covariance of the prediction errors, evaluated at the optimum. All particles are perturbations of the parameter vector of the nominal model and are therefore expressed in the state basis of the nominal model, in contrast to the bootstrap models of [`subspaceid`](@ref). The example below uses the data set `d2` from the `subspaceid` example above.
+```@example ss
+res = newpem(d2, G.nx; show_trace = false, uncertainty = Val(true), nparticles = 100)
+magp = @unsafe bodev(res.sysp, w; balance = false)[1]
+mcplot(w, magp, xscale = :log10, yscale = :log10, alpha = 0.1, xlabel = "Frequency [rad/s]", ylabel = "Magnitude", lab = "")
+plot!(w, bodev(G, w)[1], lab = "True", c = :black)
+plot!(w, bodev(res.sys, w)[1], lab = "Estimate", c = :red, ls = :dash)
+```
+The asymptotic distribution assumes that the model structure contains the system that generated the data and requires `focus = :prediction`, `h = 1` and the quadratic criterion `metric = abs2`.
+
 
 ### Internals
 Internally, [Optim.jl](https://github.com/JuliaNLSolvers/Optim.jl) is used to optimize the system parameters, using automatic differentiation to calculate gradients (and Hessians where applicable). Optim solver options can be controlled by passing keyword arguments to [`newpem`](@ref), and by passing a manually constructed solver object. The default solver is [`BFGS()`](http://julianlsolvers.github.io/Optim.jl/stable/#algo/lbfgs/)
