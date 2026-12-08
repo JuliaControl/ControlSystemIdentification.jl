@@ -89,6 +89,8 @@ d̃ = Dy * d * Du
 ```
 If a manually provided initial guess `sys0`, this must also be scaled appropriately.
 
+With multiple outputs, `weighting = :ml` weights the outputs according to the estimated noise covariance, and the estimate is then independent of the output scaling `Dy` (in the absence of a `regularizer`). Scaling the signals still improves the numerical conditioning of the optimization, in particular of the initial unweighted fit.
+
 # Arguments:
 - `d`: [`iddata`](@ref)
 - `nx`: Model order
