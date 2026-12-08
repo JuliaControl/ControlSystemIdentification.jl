@@ -471,7 +471,8 @@ end
     @test eltype(sysp.A) == Particles{Float64, 50}
     @test size(sysp.A) == (2, 2) && size(sysp.B) == (2, 1) && size(sysp.C) == (1, 2) && size(sysp.K) == (2, 1)
     @test size(sysp.D) == (1, 1) && all(iszero, pmean.(sysp.D))
-    @test sysp.R == r.sys.R
+    @test sysp.R ≈ [0.05^2;;] rtol = 0.1 # the sample covariance of the prediction errors with the estimated initial state
+    @test all(pmean.(sysp.S) .≈ pmean.(sysp.K) * sysp.R)
     # The particles are perturbations of the nominal parametrization: A is tridiagonal and the mean is close to the nominal model
     @test maximum(abs, pmean.(sysp.A) - r.sys.A) < 0.01
     @test maximum(abs, pmean.(sysp.C) - r.sys.C) < 0.1 * maximum(abs, r.sys.C)
@@ -486,7 +487,7 @@ end
     @test vecindex.(r3.sysp.A, 7) != vecindex.(sysp.A, 7)
 
     # The names of the returned fields are inferred from the type of `uncertainty`
-    inferred_keys(U) = Base.unwrap_unionall(Base.infer_return_type(Core.kwcall, Tuple{@NamedTuple{show_trace::Bool, uncertainty::U}, typeof(newpem), typeof(d), Int})).parameters[1]
+    inferred_keys(U) = Base.unwrap_unionall(only(Base.return_types(Core.kwcall, Tuple{@NamedTuple{show_trace::Bool, uncertainty::U}, typeof(newpem), typeof(d), Int}))).parameters[1]
     @test inferred_keys(Val{true}) == (:sys, :x0, :res, :nlp, :sysp)
     @test inferred_keys(Val{false}) == (:sys, :x0, :res, :nlp)
 
@@ -512,6 +513,34 @@ end
     @test size(rm.sysp.D) == (2, 2) && eltype(rm.sysp.D) == Particles{Float64, 30}
     @test all(pstd.(rm.sysp.D) .> 0)
     @test size(rm.sysp.K) == (2, 2)
+
+    # Finite-difference Jacobian with autodiff = AutoFiniteDiff()
+    rf = newpem(d, 2; show_trace = false, uncertainty = Val(true), nparticles = 50, rng = MersenneTwister(2), autodiff = ControlSystemIdentification.AutoFiniteDiff())
+    @test eltype(rf.sysp.A) == Particles{Float64, 50}
+    let p = Optim.minimizer(rf.res), errfun = p -> vec(lsim(ControlSystemsBase.observer_predictor(ControlSystemIdentification.PredictionStateSpace(ControlSystemIdentification.vec2modal(p, 1, 1, 2, Discrete(Ts), true, true, zeros(1, 1), zeros(2, 1), 0)[1:2]..., 0, 0)), ControlSystemIdentification.predictiondata(d); x0 = p[end-1:end]).y .- d.y)
+        Σa = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 1, 1, 2, true, 0)[1]
+        Σf = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 1, 1, 2, true, 0, ControlSystemIdentification.AutoFiniteDiff())[1]
+        @test Σf ≈ Σa rtol = 1e-3
+    end
+
+    # Parameters that are not locally identifiable: an input gain that B compensates
+    @test_throws ErrorException newpem(d, 2; show_trace = false, uncertainty = Val(true), input_nonlinearity = (u, p) -> u .*= p[1], nlp = [1.0], iterations = 50)
+
+    # Multiple outputs with different noise levels: the covariance of the unweighted criterion
+    let N = 2000, σ = [0.1, 1.0], G1 = ss(0.9, 1, [1; 1;;], 0, 1)
+        u1 = randn(MersenneTwister(7), 1, N)
+        poles_est = Float64[]
+        poles_std = Float64[]
+        for i in 1:30
+            y1 = lsim(G1, u1).y .+ σ .* randn(MersenneTwister(200 + i), 2, N)
+            est = newpem(iddata(y1, u1, 1), 1; show_trace = false, uncertainty = Val(true), nparticles = 200, rng = MersenneTwister(i))
+            push!(poles_est, est.sys.A[1])
+            push!(poles_std, pstd(est.sysp.A[1]))
+        end
+        ratio = sqrt(mean(abs2, poles_std)) / std(poles_est)
+        @info "newpem uncertainty, two outputs with different noise levels, predicted / empirical pole standard deviation" ratio
+        @test 0.7 < ratio < 1.4
+    end
 
     # Calibration: the standard deviation of the magnitude of the frequency response predicted by the particles is compared to the standard deviation over noise realizations
     w = [0.3, 1.0, 3.0]

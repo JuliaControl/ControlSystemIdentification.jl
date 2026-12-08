@@ -107,13 +107,13 @@ The rest of the arguments are related to `Optim.Options`.
 - `rng`: The random number generator used to draw the samples when `uncertainty = Val(true)`.
 
 # Uncertainty
-With `uncertainty = Val(true)`, the returned named tuple has the additional field `sysp`, a `PredictionStateSpace` whose matrices `A, B, C, D, K, Q, S` have `MonteCarloMeasurements.Particles` entries (`R` is the nominal innovation covariance). The particles are drawn from the asymptotic normal distribution of the prediction-error estimate,
+With `uncertainty = Val(true)`, the returned named tuple has the additional field `sysp`, a `PredictionStateSpace` whose matrices `A, B, C, D, K, Q, S` have `MonteCarloMeasurements.Particles` entries. `sysp.R` is the sample covariance ``Λ`` of the prediction errors at the optimum, including the initial state and the nonlinearities, and `S = K*R`, `Q = S*K'` for each particle. The particles are drawn from the asymptotic normal distribution of the prediction-error estimate,
 ```math
-θ \\sim N(\\hat θ, Σ_θ), \\quad Σ_θ = \\Big(\\sum_t ψ_t Λ^{-1} ψ_t^T\\Big)^{-1},
+θ \\sim N(\\hat θ, Σ_θ), \\quad Σ_θ = H^{-1} G H^{-1}, \\quad H = \\sum_t ψ_t ψ_t^T, \\quad G = \\sum_t ψ_t Λ ψ_t^T,
 ```
-where ``\\hat θ`` is the optimized parameter vector (see "Extended help"), ``ψ_t`` is the gradient of the one-step prediction error at time ``t`` with respect to ``θ``, computed with ForwardDiff, and ``Λ`` is the sample covariance of the prediction errors. The parametrization is not identifiable: similarity transformations of the state that preserve the tridiagonal structure of `A` leave the predictor unchanged, and the information matrix is singular along these ``3n_x - 2`` directions. The covariance is therefore formed on the orthogonal complement of these directions, after the estimated initial state has been eliminated as a nuisance parameter. Since every particle is a perturbation of the same parameter vector, the particles share the state basis of the nominal model `sys`, `A` is tridiagonal for every particle, and the mean of the entries is close to the corresponding entries of `sys`. The initial state is not sampled.
+where ``\\hat θ`` is the optimized parameter vector (see "Extended help") and ``ψ_t`` is the gradient of the one-step prediction error at time ``t`` with respect to ``θ``, computed with ForwardDiff (or finite differences if `autodiff = AutoFiniteDiff()`). The sandwich form accounts for the unweighted criterion that `newpem` minimizes; for a single output, ``Σ_θ = (\\sum_t ψ_t Λ^{-1} ψ_t^T)^{-1}``. The parametrization is not identifiable: similarity transformations of the state that preserve the tridiagonal structure of `A` leave the predictor unchanged, and ``H`` is singular along these directions (generically ``3n_x - 2`` of them, more if `A` has repeated eigenvalues). ``H`` and ``G`` are therefore restricted to the orthogonal complement of these directions, with the estimated initial state treated as a nuisance parameter, before ``H`` is inverted; see `ControlSystemIdentification.pem_parameter_covariance`. An error is thrown if the restricted ``H`` is numerically singular, for example if a parameter of `input_nonlinearity` can be compensated by `B`. Since every particle is a perturbation of the same parameter vector, the particles share the state basis of the nominal model `sys`, `A` is tridiagonal for every particle, and the mean of the entries is close to the corresponding entries of `sys`. The initial state is not sampled.
 
-The distribution is asymptotic in the number of samples and assumes that the model structure contains the system that generated the data, that the innovations are white, and that the optimizer has converged to a minimum of the quadratic criterion; `uncertainty = Val(true)` therefore requires `focus = :prediction`, `h = 1` and `metric = abs2`. A `regularizer` or an estimate that was stabilized after the optimization (`stable`) is not accounted for. In Monte Carlo experiments with second- and third-order systems, a white-noise input and 2000 samples, the standard deviation of the magnitude of the frequency response computed from the particles was 0.8–1.1 times the standard deviation over noise realizations.
+The distribution is asymptotic in the number of samples and assumes that the model structure contains the system that generated the data, that the innovations are white, and that the optimizer has converged to a minimum of the quadratic criterion; `uncertainty = Val(true)` therefore requires `focus = :prediction`, `h = 1` and `metric = abs2`. A `regularizer` is not accounted for. If the optimized model is unstable and `stable` is enabled, `sys` contains the stabilized `A` while the particles are perturbations of the unstabilized optimum, and a warning is emitted. `safe = true` applies to the optimization only; if the optimization fails, the covariance is evaluated at the initial estimate with a warning, and errors in the covariance computation are not caught. In Monte Carlo experiments with second- and third-order systems, a white-noise input and 2000 samples, the standard deviation of the magnitude of the frequency response computed from the particles was 0.8–1.1 times the standard deviation over noise realizations.
 
 Computations with `Particles` in functions that compare numbers, such as the pivoting in `freqresp` and `bode`, require unsafe comparisons, for example `MonteCarloMeasurements.@unsafe bodev(sysp, w; balance = false)`. `balance = false` skips the balancing of the realization, which fails for `Particles` entries and emits a warning. Unsafe comparisons compare the means of the particles, so comparisons such as `isstable(sysp)` do not reflect the individual models. The model of particle `i` is obtained as `ss(vecindex.(sysp.A, i), vecindex.(sysp.B, i), vecindex.(sysp.C, i), vecindex.(sysp.D, i), sysp.Ts)` with `MonteCarloMeasurements.vecindex`.
 
@@ -348,48 +348,77 @@ function newpem(
     sysp_opt.R .= R
     sysp_opt.Q .= Q
     UM || return (; sys=sysp_opt, x0=x0_opt, res, nlp)
-    Σ, V, Fr = pem_parameter_covariance(p -> vec(first(prederrors(p))), p_opt, ny, nu, nx, zeroD, nnl)
-    Z = cholesky(Hermitian(Fr)).U \ randn(rng, size(Fr, 1), nparticles) # columns have covariance Fr⁻¹
-    θ = p_opt .+ V * Z
+    if res !== nothing && !Optim.converged(res)
+        @warn("The optimizer did not report convergence, the parameter covariance is evaluated at the final iterate.")
+    end
+    _, W, Λ = pem_parameter_covariance(p -> vec(first(prederrors(p))), p_opt, ny, nu, nx, zeroD, nnl, autodiff)
+    θ = p_opt .+ W * randn(rng, size(W, 2), nparticles)
     θp = [Particles(θ[i, :]) for i in axes(θ, 1)]
     sysθ, Kθ, _, _ = vec2modal(θp, ny, nu, nx, sys0.timeevol, zeroD, pred, D0, K, nnl)
-    Sθ = Kθ * R
-    sysp = PredictionStateSpace(sysθ, Kθ, Sθ * Kθ', copy(R), Sθ)
+    Sθ = Kθ * Λ
+    sysp = PredictionStateSpace(sysθ, Kθ, Sθ * Kθ', Λ, Sθ)
     (; sys=sysp_opt, x0=x0_opt, res, nlp, sysp)
 end
 
 """
-    Σ, V, Fr = pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl)
+    Σ, W, Λ = pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl, autodiff = AutoForwardDiff())
 
-Asymptotic covariance of the parameter vector `p` of [`newpem`](@ref) with `focus = :prediction` and `h = 1`. With the information matrix
+Asymptotic covariance `Σ` of the parameter vector `p` of [`newpem`](@ref) with `focus = :prediction` and `h = 1`, which minimizes the unweighted criterion ``\\sum_t ε_t^T ε_t`` of the one-step prediction errors ``ε_t``. With the Jacobian ``ψ_t^T = ∂ε_t/∂p``, the sample covariance ``Λ`` of the prediction errors, and
 ```math
-F = \\sum_t ψ_t Λ^{-1} ψ_t^T,
+H = \\sum_t ψ_t ψ_t^T, \\quad G = \\sum_t ψ_t Λ ψ_t^T,
 ```
-where ``ψ_t`` is the gradient of the one-step prediction error at time ``t`` with respect to `p` and ``Λ`` is the sample covariance of the prediction errors, the initial state ``x_0`` is eliminated by the Schur complement ``F_s = F_{θθ} - F_{θx} F_{xx}^{-1} F_{xθ}``, where ``θ`` denotes the remaining parameters. The prediction errors do not change along the infinitesimal similarity transformations that preserve the tridiagonal structure of `A`, so ``F_s`` is singular. The columns of `V` form an orthonormal basis of the orthogonal complement of the ``θ``-components of these directions, `Fr = V'F_sV` is the reduced information matrix, and ``Σ = V F_r^{-1} V^T``. The rows of `V` and the rows and columns of `Σ` that belong to ``x_0`` are zero.
+the covariance is the sandwich ``H^{-1} G H^{-1}``, which reduces to ``(\\sum_t ψ_t Λ^{-1} ψ_t^T)^{-1}`` for a single output.
 
-Eliminating ``x_0`` before the complement is formed prevents the poorly determined initial state from entering the perturbations of the remaining parameters through the ``x_0``-components of the similarity directions.
+The prediction errors do not change along the infinitesimal similarity transformations that preserve the tridiagonal structure of `A` (see `ControlSystemIdentification.tridiagonal_similarity_directions`), so ``H`` is singular. ``H`` and ``G`` are therefore expressed in the coordinates ``(a, b)`` with ``p - \\hat p = (V a, b)``, where ``b`` is the perturbation of the initial state and the columns of ``V`` form an orthonormal basis of the orthogonal complement of the components of the similarity directions that do not belong to the initial state. Forming the complement without the initial-state components prevents the poorly determined initial state from entering the perturbations of the remaining parameters. The covariance of ``a`` is the corresponding block of the sandwich covariance in these coordinates, and the initial state is not sampled: the rows and columns of `Σ` that belong to the initial state are zero. An error is thrown if the reduced matrix ``H`` is numerically singular, i.e., if the parameters are not locally identifiable beyond the similarity transformations, for example a gain of `input_nonlinearity` that can be compensated by `B`.
 
-`errfun(p)` returns the prediction errors as a vector with the output index varying fastest.
+`W` satisfies `Σ = W*W'`, so `p .+ W*randn(size(W, 2))` is a sample from the asymptotic distribution. `errfun(p)` returns the prediction errors as a vector with the output index varying fastest. The Jacobian is computed with ForwardDiff, or with central finite differences if `autodiff isa AutoFiniteDiff`.
 """
-function pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl)
-    e = errfun(p)
-    E = reshape(e, ny, :)
+function pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl, autodiff = AutoForwardDiff())
+    E = reshape(errfun(p), ny, :)
     Λ = E * E' / size(E, 2)
-    J = ForwardDiff.jacobian(errfun, p)
-    L = cholesky(Hermitian(Λ)).L
-    Jw = reshape(L \ reshape(J, ny, :), size(J))
-    F = Jw' * Jw
+    J = prediction_error_jacobian(errfun, p, autodiff)
+    Lt = cholesky(Hermitian(Λ)).U # ψ_t Λ ψ_t' = (Lt ψ_t')' (Lt ψ_t')
+    Jg = reshape(Lt * reshape(J, ny, :), size(J))
     np = length(p)
     ix = (np - nnl - nx + 1):(np - nnl) # initial state
     iθ = setdiff(1:np, ix)
-    Fs = F[iθ, iθ] - F[iθ, ix] * (Symmetric(F[ix, ix]) \ F[ix, iθ])
     Zs = tridiagonal_similarity_directions(p, ny, nu, nx, zeroD, nnl)
     Vθ = nullspace(Zs[iθ, :]')
-    V = zeros(eltype(F), np, size(Vθ, 2))
-    V[iθ, :] .= Vθ
-    Fr = Symmetric(Vθ' * Fs * Vθ)
-    Σ = V * (Fr \ V')
-    Σ, V, Matrix(Fr)
+    k = size(Vθ, 2)
+    U = zeros(eltype(J), np, k + nx)
+    U[iθ, 1:k] .= Vθ
+    U[ix, k+1:end] .= I(nx)
+    JU = J * U
+    JgU = Jg * U
+    Hr = Symmetric(JU' * JU)
+    Gr = Symmetric(JgU' * JgU)
+    sc = sqrt.(diag(Hr))
+    Hn = Symmetric(Hr ./ (sc * sc'))
+    if !(all(>(0), sc) && eigmin(Hn) > 1e-10)
+        error("The information matrix of the prediction-error estimate is numerically singular after the removal of the similarity directions; the parameters are not locally identifiable and the asymptotic covariance is not defined.")
+    end
+    Hi = inv(Hn) ./ (sc * sc')
+    Σr = Symmetric(Hi * Gr * Hi)
+    W = U[:, 1:k] * cholesky(Symmetric(Σr[1:k, 1:k])).L
+    W * W', W, Λ
+end
+
+"""
+    J = prediction_error_jacobian(errfun, p, autodiff)
+
+Jacobian of the vector of prediction errors `errfun(p)` with respect to `p`, computed with central finite differences if `autodiff isa AutoFiniteDiff`, and with ForwardDiff otherwise.
+"""
+function prediction_error_jacobian(errfun, p, autodiff)
+    autodiff isa ADTypes.AutoFiniteDiff || return ForwardDiff.jacobian(errfun, p)
+    e0 = errfun(p)
+    J = similar(e0, length(e0), length(p))
+    for i in eachindex(p)
+        h = cbrt(eps(eltype(p))) * max(one(eltype(p)), abs(p[i]))
+        pp = copy(p); pp[i] += h
+        pm = copy(p); pm[i] -= h
+        J[:, i] .= (errfun(pp) .- errfun(pm)) ./ (2h)
+    end
+    J
 end
 
 """
