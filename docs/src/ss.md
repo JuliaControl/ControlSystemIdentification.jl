@@ -185,6 +185,7 @@ The algorithm has several options:
 - A regularizer may be provided using the keyword argument `regularizer`.
 - A stable model may be enforced using `stable = true`.
 - The ``D`` matrix may be forced to be zero using `zeroD = true`.
+- With multiple outputs, the default criterion weights all outputs equally. `weighting = :ml` instead computes the Gaussian maximum-likelihood estimate with unknown innovation covariance, which minimizes ``\log\det`` of the sample covariance of the prediction errors and weights the outputs according to their noise levels and correlation. The estimate is computed by refitting with the prediction errors whitened by their sample covariance from the previous fit.
 - A trade-off between prediction and simulation performance can be achieved by optimizing the ``h``-step prediction error. The default is ``h=1`` which corresponds to the standard prediction error. This can be changed using the keyword argument `h`. A large value of `h` will make the optimization problem computationally expensive to solve.
 
 See the docstring of [`newpem`](@ref) for additional arguments and more details.

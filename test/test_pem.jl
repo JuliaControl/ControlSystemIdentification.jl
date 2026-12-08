@@ -473,7 +473,7 @@ end
     @test size(sysp.D) == (1, 1) && all(iszero, pmean.(sysp.D))
     @test sysp.R ≈ [0.05^2;;] rtol = 0.1 # the sample covariance of the prediction errors with the estimated initial state
     @test r.sys.R ≈ [0.05^2;;] rtol = 0.1 # the nominal innovation covariance is not inflated by the initial transient
-    @test r.sys.R ≈ sysp.R rtol = 0.01
+    @test r.sys.R ≈ sysp.R
     @test all(pmean.(sysp.S) .≈ pmean.(sysp.K) * sysp.R)
     # The particles are perturbations of the nominal parametrization: A is tridiagonal and the mean is close to the nominal model
     @test maximum(abs, pmean.(sysp.A) - r.sys.A) < 0.01
@@ -498,6 +498,15 @@ end
     @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(true), h = 2)
     @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(true), metric = abs)
     @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(1))
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, weighting = :foo)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, weighting = :ml, focus = :simulation)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, weighting = :ml, h = 2)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, weighting = :ml, metric = abs)
+
+    # For a single output, the maximum-likelihood weighting is a scalar and leaves the estimate unchanged
+    rml = newpem(d, 2; show_trace = false, weighting = :ml)
+    @test freqresptest(r.sys.sys, rml.sys.sys) < 1e-4
+    @test rml.sys.R ≈ r.sys.R rtol = 1e-4
 
     # The prediction errors are invariant along the similarity directions, which are removed from the covariance
     let p = Optim.minimizer(r.res)
@@ -528,20 +537,41 @@ end
     # Parameters that are not locally identifiable: an input gain that B compensates
     @test_throws ErrorException newpem(d, 2; show_trace = false, uncertainty = Val(true), input_nonlinearity = (u, p) -> u .*= p[1], nlp = [1.0], iterations = 50)
 
-    # Multiple outputs with different noise levels: the covariance of the unweighted criterion
+    # Multiple outputs with different noise levels: the covariance of the unweighted criterion, and the efficiency and covariance of the maximum-likelihood weighting
     let N = 2000, σ = [0.1, 1.0], G1 = ss(0.9, 1, [1; 1;;], 0, 1)
         u1 = randn(MersenneTwister(7), 1, N)
-        poles_est = Float64[]
-        poles_std = Float64[]
+        poles_est, poles_std, poles_est_ml, poles_std_ml = (Float64[] for _ in 1:4)
         for i in 1:30
             y1 = lsim(G1, u1).y .+ σ .* randn(MersenneTwister(200 + i), 2, N)
             est = newpem(iddata(y1, u1, 1), 1; show_trace = false, uncertainty = Val(true), nparticles = 200, rng = MersenneTwister(i))
             push!(poles_est, est.sys.A[1])
             push!(poles_std, pstd(est.sysp.A[1]))
+            est = newpem(iddata(y1, u1, 1), 1; show_trace = false, uncertainty = Val(true), nparticles = 200, rng = MersenneTwister(i), weighting = :ml)
+            push!(poles_est_ml, est.sys.A[1])
+            push!(poles_std_ml, pstd(est.sysp.A[1]))
         end
         ratio = sqrt(mean(abs2, poles_std)) / std(poles_est)
-        @info "newpem uncertainty, two outputs with different noise levels, predicted / empirical pole standard deviation" ratio
+        ratio_ml = sqrt(mean(abs2, poles_std_ml)) / std(poles_est_ml)
+        efficiency = std(poles_est_ml) / std(poles_est)
+        @info "newpem uncertainty, two outputs with different noise levels, predicted / empirical pole standard deviation" ratio ratio_ml efficiency
         @test 0.7 < ratio < 1.4
+        @test 0.7 < ratio_ml < 1.4
+        @test efficiency < 0.7 # the noisy output receives a smaller weight
+    end
+
+    # Maximum-likelihood weighting with correlated output noise: invariance to an invertible transformation of the outputs
+    let N = 2000, Gm2 = [1; 0.5;;] * ss(c2d(tf(1, [1, 0.4, 1]), Ts))
+        u2 = randn(MersenneTwister(8), 1, N)
+        Ln = [0.05 0; 0.4 0.5]
+        y2 = lsim(Gm2, u2).y .+ Ln * randn(MersenneTwister(9), 2, N)
+        M = [1 0.5; 0 2]
+        est = newpem(iddata(y2, u2, Ts), 2; show_trace = false, weighting = :ml)
+        estM = newpem(iddata(M * y2, u2, Ts), 2; show_trace = false, weighting = :ml)
+        @test estM.sys.R ≈ M * est.sys.R * M' rtol = 1e-3
+        @test freqresptest(M * est.sys.sys, estM.sys.sys) < 1e-2
+        # The estimate has a smaller innovation covariance determinant than the unweighted estimate
+        est0 = newpem(iddata(y2, u2, Ts), 2; show_trace = false)
+        @test logdet(est.sys.R) < logdet(est0.sys.R)
     end
 
     # Calibration: the standard deviation of the magnitude of the frequency response predicted by the particles is compared to the standard deviation over noise realizations
