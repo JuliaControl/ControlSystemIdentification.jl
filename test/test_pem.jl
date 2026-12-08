@@ -472,6 +472,8 @@ end
     @test size(sysp.A) == (2, 2) && size(sysp.B) == (2, 1) && size(sysp.C) == (1, 2) && size(sysp.K) == (2, 1)
     @test size(sysp.D) == (1, 1) && all(iszero, pmean.(sysp.D))
     @test sysp.R ≈ [0.05^2;;] rtol = 0.1 # the sample covariance of the prediction errors with the estimated initial state
+    @test r.sys.R ≈ [0.05^2;;] rtol = 0.1 # the nominal innovation covariance is not inflated by the initial transient
+    @test r.sys.R ≈ sysp.R rtol = 0.01
     @test all(pmean.(sysp.S) .≈ pmean.(sysp.K) * sysp.R)
     # The particles are perturbations of the nominal parametrization: A is tridiagonal and the mean is close to the nominal model
     @test maximum(abs, pmean.(sysp.A) - r.sys.A) < 0.01

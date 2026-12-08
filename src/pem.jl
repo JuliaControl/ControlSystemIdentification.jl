@@ -163,7 +163,7 @@ plot(
 )
 ```
 
-The returned model is of type `PredictionStateSpace` and contains the field `sys` with the system model, as well as covariance matrices and estimated Kalman gain for a Kalman filter.
+The returned model is of type `PredictionStateSpace` and contains the field `sys` with the system model, as well as covariance matrices and estimated Kalman gain for a Kalman filter. The innovation covariance `R` is the sample covariance of the residuals of the estimated model on `d`, computed from the estimated initial state `x0` (with zero initial state if `h > 1`); the noise covariances are `S = K*R` and `Q = S*K'`.
 
 See also [`structured_pem`](@ref) and [`nonlinear_pem`](@ref).
 
@@ -339,7 +339,9 @@ function newpem(
         zeros(T, nx, ny),
     )
     pred && !isstable(observer_predictor(sysp_opt)) && @warn("Estimated predictor dynamics A-KC is unstable")
-    e2, _ = pred ? lsim(prediction_error_filter(sysp_opt), pd) : lsim(sys_opt, d)
+    # The estimated initial state removes the initial transient from the residuals. For h > 1, x0 belongs to the extended state of the h-step predictor and is not used.
+    x0e = length(x0_opt) == nx ? x0_opt : zeros(T, nx)
+    e2, _ = pred ? lsim(prediction_error_filter(sysp_opt), pd; x0 = x0e) : lsim(sys_opt, d; x0 = x0e)
     R = cov(e2, dims = 2)
     mul!(sysp_opt.S, K_opt, R)
     Q0 = sysp_opt.S * K_opt'
