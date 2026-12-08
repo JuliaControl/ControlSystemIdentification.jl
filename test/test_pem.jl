@@ -559,6 +559,17 @@ end
         @test efficiency < 0.7 # the noisy output receives a smaller weight
     end
 
+    # A refit that does not converge terminates the reweighting with a warning
+    @test_logs (:warn, r"refit") match_mode = :any newpem(dm, 2; show_trace = false, weighting = :ml, iterations = 1)
+
+    # The innovation covariance includes the nonlinearities, also for focus = :simulation, where K = 0 and S = K*R
+    let
+        yo = d.y .+ 5
+        rs = newpem(iddata(yo, d.u, Ts), 2; show_trace = false, focus = :simulation, sys0 = r.sys.sys, output_nonlinearity = (y, p) -> (y .+= 5))
+        @test rs.sys.R[1] < 4 * 0.05^2
+        @test all(iszero, rs.sys.K) && all(iszero, rs.sys.S)
+    end
+
     # Maximum-likelihood weighting with correlated output noise: invariance to an invertible transformation of the outputs
     let N = 2000, Gm2 = [1; 0.5;;] * ss(c2d(tf(1, [1, 0.4, 1]), Ts))
         u2 = randn(MersenneTwister(8), 1, N)
@@ -569,6 +580,23 @@ end
         estM = newpem(iddata(M * y2, u2, Ts), 2; show_trace = false, weighting = :ml)
         @test estM.sys.R ≈ M * est.sys.R * M' rtol = 1e-3
         @test freqresptest(M * est.sys.sys, estM.sys.sys) < 1e-2
+        # The one-step predictions, which depend on all of A, B, C, K and x0, transform with M
+        yp = predict(est.sys, iddata(y2, u2, Ts), est.x0)
+        ypM = predict(estM.sys, iddata(M * y2, u2, Ts), estM.x0)
+        @test norm(ypM - M * yp) / norm(M * yp) < 1e-3
+        # The covariance computation is invariant to a scaling of the output weight
+        let p = Optim.minimizer(est.res)
+            errfun = p -> begin
+                s, k, x0, _ = ControlSystemIdentification.vec2modal(p, 2, 1, 2, Discrete(Ts), true, true, zeros(2, 1), zeros(2, 2), 0)
+                vec(lsim(ControlSystemsBase.observer_predictor(ControlSystemIdentification.PredictionStateSpace(s, k, 0, 0)), ControlSystemIdentification.predictiondata(iddata(y2, u2, Ts)); x0).y .- y2)
+            end
+            Lw = cholesky(Hermitian(est.sys.R)).L
+            Σ1 = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 2, 1, 2, true, 0, ControlSystemIdentification.AutoForwardDiff(), Lw)[1]
+            Σ2 = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 2, 1, 2, true, 0, ControlSystemIdentification.AutoForwardDiff(), 3 * Lw)[1]
+            Σ0 = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 2, 1, 2, true, 0)[1]
+            @test Σ2 ≈ Σ1
+            @test tr(Σ1) < tr(Σ0) # the weight Λ⁻¹ gives the smallest asymptotic covariance
+        end
         # The estimate has a smaller innovation covariance determinant than the unweighted estimate
         est0 = newpem(iddata(y2, u2, Ts), 2; show_trace = false)
         @test logdet(est.sys.R) < logdet(est0.sys.R)

@@ -117,9 +117,9 @@ With multiple outputs, the default criterion ``\\sum_t ε_t^T ε_t`` weights all
 ```math
 \\log\\det \\hat Λ(θ), \\quad \\hat Λ(θ) = \\frac{1}{N} \\sum_t ε_t(θ) ε_t(θ)^T,
 ```
-which is the negative log-likelihood of Gaussian innovations with unknown covariance after minimization over the covariance. The minimizer is computed by iterative reweighting: after the unweighted fit, the model is refitted repeatedly, starting from the previous estimate, with the prediction errors whitened by the sample covariance ``\\hat Λ_k = L_k L_k^T`` of the previous fit, i.e., by minimizing ``\\sum_t \\|L_k^{-1} ε_t\\|^2``. Every refit decreases ``\\log\\det \\hat Λ``, and a fixed point is a stationary point of the likelihood. The estimate is invariant to invertible linear transformations of the outputs (apart from the initial guess and the numerical optimization). For a single output, the weight is a scalar and the estimate coincides with the unweighted one.
+which is the negative log-likelihood of Gaussian innovations with unknown covariance after minimization over the covariance. The minimizer is computed by iterative reweighting: after the unweighted fit, the model is refitted repeatedly, starting from the previous estimate, with the prediction errors whitened by the sample covariance ``\\hat Λ_k = L_k L_k^T`` of the previous fit, i.e., by minimizing ``\\sum_t \\|L_k^{-1} ε_t\\|^2``. Without a regularizer, a refit that does not increase its weighted criterion does not increase ``\\log\\det \\hat Λ``, and a fixed point is a stationary point of the likelihood (not necessarily a minimum). Without a regularizer, the estimate is invariant to invertible linear transformations of the outputs (apart from the initial guess and the numerical optimization), and for a single output, the weight is a scalar and the estimate coincides with the unweighted one. The whitening requires a positive-definite sample covariance of the prediction errors.
 
-`weighting = :ml` requires `focus = :prediction`, `h = 1` and `metric = abs2`. A `regularizer` is added to the whitened criterion of each refit, so its relative weight is defined with respect to the whitened prediction errors. The refits are counted against neither `iterations` nor `time_limit`, which apply to each fit separately; `res` is the result of the last fit.
+`weighting = :ml` requires `focus = :prediction`, `h = 1` and `metric = abs2`. A `regularizer` is added to the whitened criterion of each refit, so its relative weight is defined with respect to the whitened prediction errors, and the estimate is then not a maximum-likelihood estimate. The refits are counted against neither `iterations` nor `time_limit`, which apply to each fit separately; `res` is the result of the last fit. The reweighting terminates with a warning if a refit does not converge or if the covariances have not converged after `max_reweights` refits.
 
 # Uncertainty
 With `uncertainty = Val(true)`, the returned named tuple has the additional field `sysp`, a `PredictionStateSpace` whose matrices `A, B, C, D, K, Q, S` have `MonteCarloMeasurements.Particles` entries. `sysp.R` is the sample covariance ``Λ`` of the prediction errors at the optimum, equal to `sys.R` unless the estimate was stabilized, and `S = K*R`, `Q = S*K'` for each particle. The particles are drawn from the asymptotic normal distribution of the prediction-error estimate,
@@ -271,30 +271,35 @@ function newpem(
        p0 = [p0; nlp]
     end
     D0 = zeros(T, ny, nu)
-    # du = nothing
-    # Returns the matrix of prediction errors ŷ - y and the predictor model
-    function prederrors(p)
-        sysi, Ki, x0, nlpi = vec2modal(p, ny, nu, nx, sys0.timeevol, zeroD, pred, D0, K, nnl)
-        pdi = if input_nonlinearity === nothing
-            pd
-        else
-            # if du === nothing # NOTE: this may set du to Float64 on the first invokation and then fail for Duals
-                du = similar(p, size(d.u))
-            # end
+    # Returns the matrix of errors ŷ - y of the model (sysi, Ki) with initial state x0 and nonlinearity parameters nlpi: the hh-step prediction errors, or the simulation errors if hh == 0. With nonlinear = false, the nonlinearities are not applied.
+    function model_errors(sysi, Ki, x0, nlpi, hh; nonlinear = true)
+        nonlinear_input = nonlinear && input_nonlinearity !== nothing
+        uin = if nonlinear_input
+            du = similar(sysi.A, promote_type(eltype(sysi.A), eltype(nlpi)), size(d.u))
             du .= d.u
-            predictiondata(iddata(d.y, input_nonlinearity(du, nlpi), d.Ts))
+            input_nonlinearity(du, nlpi)
+        else
+            d.u
         end
-        syso = PredictionStateSpace(sysi, Ki, 0, 0)
-        Pyh = ControlSystemsBase.observer_predictor(syso; h)
-        yh, _ = lsim(Pyh, pdi; x0)
-        @views if output_nonlinearity !== nothing
+        yh = if hh == 0
+            lsim(sysi, nonlinear_input ? iddata(d.y, uin, d.Ts) : d; x0).y
+        else
+            Pyh = ControlSystemsBase.observer_predictor(PredictionStateSpace(sysi, Ki, 0, 0); h = hh)
+            lsim(Pyh, nonlinear_input ? predictiondata(iddata(d.y, uin, d.Ts)) : pd; x0).y
+        end
+        @views if nonlinear && output_nonlinearity !== nothing
             for i = axes(yh, 2)
                 # NOTE: the output nonlinearity is applied after the prediction error correction which is likely suboptimal
                 output_nonlinearity(yh[:, i], nlpi)
             end
         end
         yh .-= d.y
-        yh, syso
+        yh
+    end
+    # Returns the matrix of prediction errors ŷ - y and the predictor model
+    function prederrors(p)
+        sysi, Ki, x0, nlpi = vec2modal(p, ny, nu, nx, sys0.timeevol, zeroD, pred, D0, K, nnl)
+        model_errors(sysi, Ki, x0, nlpi, h), PredictionStateSpace(sysi, Ki, 0, 0)
     end
     # Lw is the lower Cholesky factor of the output weight inverse, the prediction errors are whitened as Lw \ ε. Lw === nothing corresponds to the identity weight.
     function predloss(p, Lw)
@@ -343,6 +348,10 @@ function newpem(
                 Lw = cholesky(Hermitian(S)).L
                 res = Optim.optimize(let Lw = Lw; p -> predloss(p, Lw) end, p_opt, optimizer, options; autodiff)
                 p_opt = res.minimizer
+                if !Optim.converged(res)
+                    @warn("A refit of weighting = :ml did not converge, the reweighting is terminated.")
+                    break
+                end
                 Snew = innovation_covariance(first(prederrors(p_opt)))
                 change = maximum(λ -> abs(log(λ)), eigvals(Hermitian(Snew), Hermitian(S)))
                 S = Snew
@@ -369,33 +378,34 @@ function newpem(
         res = nothing
         UM && @warn("The parameter covariance is evaluated at the initial estimate, which is not an optimum of the prediction-error criterion.")
     end
-    stabilized = false
     if stable > 0 && !isstable(sys_opt)
         @warn("Estimated system dynamics A is unstable, stabilizing A using eigenvalue reflection")
         UM && @warn("The models of the uncertainty output are perturbations of the unstabilized estimate.")
         Astab = schur_stab(sys_opt.A, stable === true ? 0.01 : stable)
         sys_opt.A .= Astab
-        stabilized = true
     end
+    K_ret = pred ? K_opt : zeros(T, nx, ny)
     sysp_opt = PredictionStateSpace(
         sys_opt,
-        pred ? K_opt : zeros(T, nx, ny),
+        K_ret,
         zeros(T, nx, nx),
         zeros(T, ny, ny),
         zeros(T, nx, ny),
     )
     pred && !isstable(observer_predictor(sysp_opt)) && @warn("Estimated predictor dynamics A-KC is unstable")
-    R = if pred && h == 1 && !stabilized
-        # The one-step prediction errors of the optimized parameters, including the estimated initial state and the nonlinearities
-        innovation_covariance(first(prederrors(p_opt)))
-    else
-        # The estimated initial state removes the initial transient from the residuals. For h > 1, x0 belongs to the extended state of the h-step predictor and is not used.
-        x0e = length(x0_opt) == nx ? x0_opt : zeros(T, nx)
-        e2 = pred ? lsim(prediction_error_filter(sysp_opt), pd; x0 = x0e).y : lsim(sys_opt, d; x0 = x0e).y .- d.y
-        innovation_covariance(e2)
+    # The one-step prediction errors (simulation errors if focus = :simulation) of the returned model, including the estimated initial state and the nonlinearities. For h > 1, x0 belongs to the extended state of the h-step predictor and the one-step predictor starts from the zero initial state.
+    x0e = length(x0_opt) == nx ? x0_opt : zeros(T, nx)
+    nlpe = p_opt[end-nnl+1:end]
+    e2 = try
+        model_errors(sys_opt, K_ret, x0e, nlpe, pred ? 1 : 0)
+    catch err
+        res === nothing || rethrow()
+        @warn("The residuals of the initial estimate could not be computed with the nonlinearities, R is computed without them.", err)
+        model_errors(sys_opt, K_ret, x0e, nlpe, pred ? 1 : 0; nonlinear = false)
     end
-    mul!(sysp_opt.S, K_opt, R)
-    Q0 = sysp_opt.S * K_opt'
+    R = innovation_covariance(e2)
+    mul!(sysp_opt.S, K_ret, R)
+    Q0 = sysp_opt.S * K_ret'
     Q = Hermitian(Q0 + eps(maximum(abs, Q0)) * I)
     # Note: to get the correct Q so that kalman(sys, Q, R) = K, one must solve an LMI problem to minimize the cross term S. If one tolerates S, we have kalman(sys, Q, R, S) = K, where S = K*R. Without S, Q can be *very* far from correct.
     sysp_opt.R .= R
@@ -969,9 +979,10 @@ function structured_pem(
         autodiff = AutoForwardDiff(),
     )
     sys_opt, K_opt, x0_opt = inner_constructor(res.minimizer, constructor, d.Ts, method)
+    K_ret = pred ? K_opt : zeros(T, nx, ny)
     sysp_opt = PredictionStateSpace(
         sys_opt,
-        pred ? K_opt : zeros(T, nx, ny),
+        K_ret,
         zeros(T, nx, nx),
         zeros(T, ny, ny),
         zeros(T, nx, ny),
