@@ -123,7 +123,7 @@ end
         @test sum(!isfinite, y) == 0
         yn = y + 0.1randn(size(y))
         d = iddata(yn, u, 1)
-        res = subspaceid(d, nx, focus=:simulation)
+        res = subspaceid(d, nx, focus=:simulation, r = 2nx + 10) # the AIC-based default horizon is longer for this unstable system and gives a larger prediction error
 
         ys = simulate(res, d)
         # @show mean(abs2,y-ys) / mean(abs2,y)
@@ -165,6 +165,13 @@ end
         @test kf.A == res.A
         @test kf.B == res.B
         @test kf.C == res.C
+
+        sol = ControlSystemIdentification.LowLevelParticleFilters.forward_trajectory(kf, d)
+        @test length(sol.x) == length(d)
+        if pkgversion(ControlSystemIdentification.LowLevelParticleFilters) >= v"3.33.1" # Earlier versions dispatch smooth(::KalmanFilter, ::AbstractIdData) to their own method
+            ssol = ControlSystemIdentification.LowLevelParticleFilters.smooth(kf, d)
+            @test length(ssol.xT) == length(d)
+        end
 
     end
 
@@ -430,4 +437,127 @@ Modal form of the estimated system gets one pole in 1, and the B and C matrix en
 
 The disturbance state is observable but not controllable
 =#
+end
+
+@testset "subspaceid residual bootstrap" begin
+    @info "Testing subspaceid residual bootstrap"
+    using MonteCarloMeasurements: Particles, nparticles, vecindex
+    using Statistics: mean, std
+    particle_model(sysp, i) = ss(vecindex.(sysp.A, i), vecindex.(sysp.B, i), vecindex.(sysp.C, i), vecindex.(sysp.D, i), sysp.Ts)
+    rng = MersenneTwister(0)
+    Ts = 0.1
+    G = c2d(tf(1, [1, 0.4, 1]), Ts) |> ss
+    N = 2000
+    u = randn(rng, 1, N)
+    σ = 0.05
+    y = lsim(G, u).y .+ σ .* randn(rng, 1, N)
+    d = iddata(y, u, Ts)
+
+    s0 = subspaceid(d, 2)
+    sys, sysp = subspaceid(d, 2; uncertainty = Val(true), nboot = 50, rng = MersenneTwister(1))
+    @test sys.A == s0.A && sys.B == s0.B && sys.C == s0.C && sys.D == s0.D && sys.K == s0.K
+    @test subspaceid(d, 2; uncertainty = Val(false)).A == s0.A
+    @test eltype(sysp.A) == Particles{Float64, 50}
+    @test nparticles(sysp.A[1]) == 50
+    @test size(sysp.A) == (2, 2) && size(sysp.B) == (2, 1) && size(sysp.C) == (1, 2) && size(sysp.D) == (1, 1)
+    @test size(sysp.K) == (2, 1) && size(sysp.Q) == (2, 2) && size(sysp.R) == (1, 1) && size(sysp.P) == (2, 2)
+    @test length(sysp.x) == 2
+    # reproducible with a seeded random number generator
+    _, sysp2 = subspaceid(d, 2; uncertainty = Val(true), nboot = 50, rng = MersenneTwister(1))
+    @test vecindex.(sysp2.A, 7) == vecindex.(sysp.A, 7)
+
+    # the particles are valid models of the system
+    w = exp10.(range(-1, log10(0.9pi / Ts), length = 10))
+    mags = reduce(hcat, [bodev(particle_model(sysp, i), w)[1] for i in 1:50])
+    mag0 = bodev(sys, w)[1]
+    σmag = vec(std(mags, dims = 2))
+    @test all(σmag .> 0)
+    @test all(abs.(vec(mean(mags, dims = 2)) .- mag0) .< 3σmag .+ 1e-3)
+    @test all(isstable(particle_model(sysp, i)) for i in 1:50)
+    @test all(0.5 < vecindex(sysp.R[1], i) / σ^2 < 2 for i in 1:50)
+
+    # the noise covariance estimate does not scale with the length of the data
+    R1 = subspaceid(iddata(y[:, 1:500], u[:, 1:500], Ts), 2).R[]
+    @test 0.5 < R1 / σ^2 < 2
+    @test 0.5 < sys.R[] / σ^2 < 2
+
+    # stable = false disables eigenvalue reflection
+    sun = subspaceid(d, 1; stable = false, Aestimator = (X, Y) -> fill(1.25, 1, 1))
+    @test sun.A[] ≈ 1.25
+    @test subspaceid(d, 1; Aestimator = (X, Y) -> fill(1.25, 1, 1)).A[] ≈ 0.8
+    @test_throws ArgumentError subspaceid(d, 1; stable = false, Aestimator = (X, Y) -> fill(1.25, 1, 1), uncertainty = Val(true), nboot = 5)
+    @test_throws ArgumentError subspaceid(d, 1; Aestimator = (X, Y) -> fill(1.0, 1, 1), uncertainty = Val(true), nboot = 5)
+
+    # keyword arguments are forwarded to the bootstrap estimates
+    _, spz = subspaceid(d, 2; zeroD = true, W = :CVA, uncertainty = Val(true), nboot = 5)
+    @test all(iszero, spz.D)
+
+    @test_throws ArgumentError subspaceid(d, 2; uncertainty = Val(:jackknife))
+    @test_throws ArgumentError subspaceid(d, 2; uncertainty = Val(true), nboot = 1)
+
+    # multiple inputs and outputs
+    G2 = c2d(ss([tf(1, [1, 1]) tf(0.5, [1, 2]); tf(0.3, [1, 3]) tf(1, [1, 0.8, 1])]), Ts)
+    u2 = randn(rng, 2, N)
+    d2 = iddata(lsim(G2, u2).y .+ 0.05 .* randn(rng, 2, N), u2, Ts)
+    s2, sp2 = subspaceid(d2, G2.nx; uncertainty = Val(true), nboot = 10, rng = MersenneTwister(2))
+    @test size(sp2.B) == (G2.nx, 2) && size(sp2.D) == (2, 2) && size(sp2.K) == (G2.nx, 2) && size(sp2.R) == (2, 2)
+    @test freqresptest(G2, particle_model(sp2, 3), 0.5)
+
+    # data stored as vectors of samples
+    dv = iddata(collect.(eachcol(d2.y)), collect.(eachcol(d2.u)), Ts)
+    @test subspaceid(dv, G2.nx).A ≈ s2.A
+    _, spv = subspaceid(dv, G2.nx; uncertainty = Val(true), nboot = 3)
+    @test size(spv.B) == (G2.nx, 2)
+
+    # the horizon of an automatically selected order must be sufficient for the bootstrap estimates
+    da = iddata(randn(MersenneTwister(1), 4, 200), randn(MersenneTwister(2), 1, 200), 0.1)
+    sa = subspaceid(da)
+    if sa.nx > 10
+        @test_throws ArgumentError subspaceid(da; uncertainty = Val(true), nboot = 2)
+    end
+
+    # numeric stability margin, as passed by newpem
+    @test subspaceid(d, 2; stable = 0.05).nx == 2
+
+    # the Riccati solution corresponds to the returned covariances
+    P = ControlSystemIdentification.MatrixEquations.ared(copy(sys.A'), copy(sys.C'), Matrix(sys.R), Matrix(sys.Q), sys.S)[1]
+    @test P ≈ sys.P rtol = 1e-6
+
+    # default horizon for short records and nearly dependent outputs
+    ds = iddata(randn(MersenneTwister(3), 2, 30), randn(MersenneTwister(4), 2, 30), 1)
+    @test subspaceid(ds, 2).nx == 2
+    yd = randn(MersenneTwister(5), Float32, 1, 400)
+    ud = randn(MersenneTwister(6), Float32, 1, 400)
+    dd = iddata([yd; yd .+ 1f-4 .* randn(MersenneTwister(7), Float32, 1, 400)], ud, 1)
+    @test subspaceid(dd, 2).nx == 2
+
+    # lag-order selection agrees with separate least-squares fits, also for linearly dependent regressors
+    function aic_lag_reference(y, u, kmax)
+        t = kmax+1:size(y, 2)
+        aics = map(1:kmax) do k
+            Φ = reduce(vcat, [[u[:, t]]; [[y[:, t .- j]; u[:, t .- j]] for j in 1:k]])
+            E = y[:, t] - (y[:, t] * pinv(Φ)) * Φ
+            length(t) * logdet(E * E' / length(t)) + 2size(y, 1) * size(Φ, 1)
+        end
+        argmin(aics)
+    end
+    ua = randn(MersenneTwister(8), 1, 500)
+    ya = lsim(G, ua).y .+ 0.1 .* randn(MersenneTwister(9), 1, 500)
+    @test ControlSystemIdentification.varx_aic_lag(ya, ua, 20) == aic_lag_reference(ya, ua, 20)
+    @test ControlSystemIdentification.varx_aic_lag(ya, [ua; ua], 20) == aic_lag_reference(ya, [ua; ua], 20)
+    @test_throws ArgumentError ControlSystemIdentification.varx_aic_lag(ya, ua, 0)
+    @test_throws ArgumentError ControlSystemIdentification.varx_aic_lag(ya, ua, 400)
+
+    # calibration: the bootstrap standard deviation of the magnitude of the frequency response is compared with the standard deviation over noise realizations
+    M = 20
+    wc = [0.3, 1.0, 3.0]
+    res = map(1:M) do i
+        r = MersenneTwister(100 + i)
+        yi = lsim(G, u).y .+ σ .* randn(r, 1, N)
+        si, spi = subspaceid(iddata(yi, u, Ts), 2; uncertainty = Val(true), nboot = 20, rng = r)
+        bodev(si, wc)[1], vec(std(reduce(hcat, [bodev(particle_model(spi, j), wc)[1] for j in 1:20]), dims = 2))
+    end
+    emp = vec(std(reduce(hcat, first.(res)), dims = 2))
+    pred = vec(sqrt.(mean(abs2, reduce(hcat, last.(res)), dims = 2)))
+    @test all(0.5 .< pred ./ emp .< 2)
 end

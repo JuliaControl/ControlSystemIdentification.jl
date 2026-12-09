@@ -5,7 +5,7 @@ We will get the data from [STADIUS's Identification Database](https://homes.esat
 
 ```@example ballbeam
 using DelimitedFiles, Plots
-using ControlSystemIdentification, ControlSystemsBase
+using ControlSystemIdentification, ControlSystemsBase, MonteCarloMeasurements
 
 
 ## Ball and beam
@@ -38,7 +38,8 @@ dtrain = d[1:end÷2]
 dval = d[end÷2:end]
 
 # A model of order 2-3 is reasonable, 
-model,_ = newpem(dtrain, 3, stable=false)
+res = newpem(dtrain, 3, stable=false, uncertainty=Val(true), nparticles=100)
+model = res.sys
 
 predplot(model, dval, h=1)
 predplot!(model, dval, h=10, ploty=false)
@@ -51,8 +52,12 @@ We can visualize the estimated models in the frequency domain as well. We show b
 ```@example ballbeam
 w = exp10.(LinRange(-1.5, log10(pi/d.Ts), 200))
 bodeplot(model.sys, w, lab="PEM", plotphase=false)
+# The pivoting in freqresp compares numbers, and balancing is not defined for Particles
+magp = vec(@unsafe bodev(res.sysp, w; balance=false)[1])
+plot!(w, magp, c=1, lab="")
 plot!(tfest(d))
 ```
+The PEM model is estimated with `uncertainty = Val(true)`, and the band around its frequency response shows the distribution of the frequency responses of the particles of the uncertain model `res.sysp`, see [Uncertainty estimates for `newpem`](@ref).
 It looks like the two models disagree for low frequencies, which is expected after the discussion above.
 
 [^1]: To learn more, see [Identification of unstable systems](@ref)

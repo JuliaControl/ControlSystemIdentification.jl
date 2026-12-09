@@ -94,6 +94,11 @@ end
         include("test_pem.jl")
     end
 
+    @testset "lpv" begin
+        @info "Testing lpv"
+        include("test_lpv.jl")
+    end
+
     @testset "nonlinear_pem" begin
         @info "Testing nonlinear_pem"
         include("test_nonlinear_pem.jl")
@@ -102,6 +107,11 @@ end
     @testset "arx" begin
         @info "Testing arx"
         include("test_arx.jl")
+    end
+
+    @testset "find_delay" begin
+        @info "Testing find_delay"
+        include("test_delay.jl")
     end
 
     @testset "ar" begin

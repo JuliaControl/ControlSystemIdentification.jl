@@ -1,5 +1,5 @@
 """
-    pbsid(data::InputOutputData, nx = :auto; f, p = f, weight = 0, zeroD = false, stable = true, scaleU = true, verbose = false, svd = svd!)
+    pbsid(data::InputOutputData, nx = :auto; p, f = p, weight = 0, zeroD = false, stable = true, scaleU = true, verbose = false, svd = svd!)
 
 Estimate a state-space model in innovation form using the predictor-based subspace identification method PBSIDopt.
 
@@ -8,8 +8,8 @@ The method first estimates a one-step VARX predictor of order `p`. The product o
 # Arguments
 - `data`: Identification data [`iddata`](@ref)
 - `nx`: State dimension. With `:auto`, the state dimension is chosen as the number of singular values larger than the geometric mean of the largest and the smallest singular value.
-- `f`: Future horizon, the number of block rows of the extended observability matrix. Defaults to `2nx + 10`.
-- `p`: Past horizon, the order of the VARX predictor (`p ≥ f`). The truncation of the predictor to `p` lags requires that ``(A-KC)^p`` is small. The data must be sufficiently exciting for all `p(n_u+n_y)` regressors of the predictor to be determined; with a periodic reference signal of few frequencies, this limits `p` (a warning is emitted if the regressor matrix is rank deficient).
+- `f`: Future horizon, the number of block rows of the extended observability matrix. Defaults to `p`, see [`ControlSystemIdentification.pbsid_horizons`](@ref).
+- `p`: Past horizon, the order of the VARX predictor (`p ≥ f`). The default is the lag order of a VARX model selected by AIC, bounded below by `nx`, see [`ControlSystemIdentification.pbsid_horizons`](@ref). The truncation of the predictor to `p` lags requires that ``(A-KC)^p`` is small. The data must be sufficiently exciting for all `p(n_u+n_y)` regressors of the predictor to be determined; with a periodic reference signal of few frequencies, this limits `p` (a warning is emitted if the regressor matrix is rank deficient).
 - `weight`: `0` for an unweighted singular value decomposition, `1` for the recursive weighting of the PBSID toolbox, in which block row ``h`` is augmented by the preceding block rows premultiplied by the output coefficients of the VARX predictor.
 - `zeroD`: Force the direct feedthrough `D` to be zero. Also excludes the current input from the VARX predictor.
 - `stable`: If the estimated `A` has eigenvalues on or outside the unit circle, project them into the unit disc with [`schur_stab`](@ref) and refit `B` and `K` for the modified `A`. Set `stable = false` to identify unstable plants.
@@ -28,14 +28,19 @@ function pbsid(
     d::InputOutputData,
     nx = :auto;
     verbose = false,
-    f = nx === :auto ? min(length(d) ÷ 20, 50) : 2nx + 10,
-    p = f,
+    f = nothing,
+    p = nothing,
     weight = 0,
     stable = true,
     zeroD = false,
     svd::F1 = svd!,
     scaleU = true,
 ) where {F1}
+    if p === nothing || f === nothing
+        p0, f0 = pbsid_horizons(time2(output(d)), time2(input(d)), nx)
+        p = something(p, f === nothing ? p0 : max(f, p0))
+        f = something(f, min(f0, p))
+    end
     f >= 1 || throw(ArgumentError("The future horizon f must be at least 1"))
     nx !== :auto && f < nx && throw(ArgumentError("f must be at least nx"))
     p >= f || throw(ArgumentError("p (past horizon) must be >= f (future horizon)"))
@@ -182,4 +187,23 @@ function _pbsid_mats(x, u, y, p; zeroD=false, stable=true, verbose=false)
         K = MatrixEquations.ared(copy(A'), copy(C'), R, Q, S)[3]'
     end
     return A, B, C, D, K, Matrix(Q), Matrix(R), S
+end
+
+"""
+    p, f = pbsid_horizons(y, u, nx)
+
+Default past horizon `p` and future horizon `f` of [`pbsid`](@ref) for output data `y` (`ny × N`), input data `u` (`nu × N`) and state dimension `nx`. The past horizon is the lag order of a VARX model selected by AIC ([`ControlSystemIdentification.varx_aic_lag`](@ref)) with the maximal lag order `N ÷ (6(nu + ny))` (at most 50), bounded below by `nx` (by `1` if `nx = :auto`), and `f = p`. Since the VARX model selected by AIC is the predictor that PBSID estimates, this choice also limits the order of the predictor to what the excitation of the data determines.
+"""
+function pbsid_horizons(y, u, nx)
+    ny, N = size(y)
+    nu = size(u, 1)
+    lo = nx === :auto ? 1 : nx
+    kmax = clamp(N ÷ (6 * (nu + ny)), 1, 50)
+    k = try
+        varx_aic_lag(y, u, kmax)
+    catch
+        lo
+    end
+    p = max(k, lo)
+    p, p
 end

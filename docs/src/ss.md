@@ -46,11 +46,18 @@ Both functions allow you to choose which functions are used for least-squares es
 ### Tuning the model fit
 The subspace-based estimation algorithms have a number of parameters that can be tuned if the initial model fit is not satisfactory.
 - `focus` determines the focus of the model fit. The default is `:prediction` which minimizes the prediction error. If this choice produces an unstable model for a stable system, or the simmulation performance is poor, `focus = :simulation` may be a better choice.
-- There are several horizon parameters that can be tuned. The keyword argument `r` selects the prediction horizon, this has to be greater than the model order, with the default being `nx + 10`. `s1` and `s2` control the past horizons for the output and input, respectively. The default is `s1 = s2 = r`. Past horizons can only be tuned for `subspaceid`.
+- There are several horizon parameters that can be tuned. The keyword argument `r` selects the prediction horizon, this has to be greater than the model order, see [Choice of horizons](@ref) for the default. `s1` and `s2` control the past horizons for the output and input, respectively. The default is `s1 = s2 = r`. Past horizons can only be tuned for `subspaceid`.
 - *(Advanced)* The method used to compute the svd as well as performing least-squares fitting can be changed using the keywords `svd, Aestimator, Bestimator`.
 - `zeroD` allows you to force the estimated ``D`` matrix to be zero (a strictly proper model).
 - It is possible to select the weight type `W`, choose between `:MOESP, :CVA, :N4SID, :IVM`. The default is `:MOESP`.
 
+
+### Choice of horizons
+The prediction horizon `r` and the past horizons `s1` and `s2` determine the number of rows of the data matrices. Horizons that are short compared with the memory of the optimal predictor bias the estimated noise model, in particular for systems with lightly damped poles, while long horizons increase the variance of the estimate, in particular for systems with several inputs and outputs and for short data sets. If `nx` is an integer, the default horizon `r = s1 = s2` is computed by [`ControlSystemIdentification.subspace_horizon`](@ref) from the lag order of a VARX model selected by AIC.
+```@docs
+ControlSystemIdentification.subspace_horizon
+ControlSystemIdentification.varx_aic_lag
+```
 
 See the docstrings of [`subspaceid`](@ref) and [`n4sid`](@ref) for additional arguments and more details.
 
@@ -102,6 +109,29 @@ era(ds, 2, 50, 50, round(Int, 10/Ts), p=1, λ=1, smooth=true) # Should be identi
 
 
 
+
+## Uncertainty estimates for `subspaceid`
+With the keyword argument `uncertainty = Val(true)`, [`subspaceid`](@ref) additionally returns a model whose matrices have [MonteCarloMeasurements.jl](https://github.com/baggepinnen/MonteCarloMeasurements.jl) `Particles` entries. Each particle is a model estimated from data simulated with the estimated model and resampled innovations (residual bootstrap). Computations with the uncertain model are performed for each particle, see [Uncertainty modeling in RobustAndOptimalControl.jl](https://juliacontrol.github.io/RobustAndOptimalControl.jl/dev/uncertainty/) for the available analysis methods. The particles are estimated independently and are expressed in different state bases, so only quantities that do not depend on the state basis, such as frequency responses, poles and simulated responses, are meaningful.
+```@example ss
+using MonteCarloMeasurements
+Ts = 0.1
+G = c2d(DemoSystems.resonant(), Ts)
+u2 = randn(1, 2000)
+y2 = lsim(G, u2).y .+ 0.2 .* randn.()
+d2 = iddata(y2, u2, Ts)
+sysu, sysp = subspaceid(d2, G.nx; zeroD = true, uncertainty = Val(true), nboot = 100)
+w = exp10.(range(-1, log10(pi/Ts), length = 200))
+magp = @unsafe bodev(sysp, w; balance = false)[1] # the pivoting in freqresp compares numbers, balancing is not defined for Particles
+mcplot(w, magp, xscale = :log10, yscale = :log10, alpha = 0.1, xlabel = "Frequency [rad/s]", ylabel = "Magnitude", lab = "")
+plot!(w, bodev(G, w)[1], lab = "True", c = :black)
+plot!(w, bodev(sysu, w)[1], lab = "Estimate", c = :red, ls = :dash)
+```
+Comparisons of `Particles`, such as `isstable(sysp)`, use the mean of the particles when unsafe comparisons are enabled and do not reflect the individual models. Properties of the individual models are evaluated on the models extracted with `MonteCarloMeasurements.vecindex`, for example the fraction of stable models:
+```@example ss
+using MonteCarloMeasurements: vecindex, nparticles
+models = [ss(vecindex.(sysp.A, i), vecindex.(sysp.B, i), vecindex.(sysp.C, i), vecindex.(sysp.D, i), sysp.Ts) for i in 1:nparticles(sysp.A[1])]
+count(isstable, models) / length(models)
+```
 
 ## Prediction-error method (PEM)
 
@@ -155,9 +185,21 @@ The algorithm has several options:
 - A regularizer may be provided using the keyword argument `regularizer`.
 - A stable model may be enforced using `stable = true`.
 - The ``D`` matrix may be forced to be zero using `zeroD = true`.
+- With multiple outputs, the default criterion weights all outputs equally. `weighting = :ml` instead computes the Gaussian maximum-likelihood estimate with unknown innovation covariance, which minimizes ``\log\det`` of the sample covariance of the prediction errors and weights the outputs according to their noise levels and correlation. The estimate is computed by refitting with the prediction errors whitened by their sample covariance from the previous fit.
 - A trade-off between prediction and simulation performance can be achieved by optimizing the ``h``-step prediction error. The default is ``h=1`` which corresponds to the standard prediction error. This can be changed using the keyword argument `h`. A large value of `h` will make the optimization problem computationally expensive to solve.
 
 See the docstring of [`newpem`](@ref) for additional arguments and more details.
+
+### Uncertainty estimates for `newpem`
+With the keyword argument `uncertainty = Val(true)`, [`newpem`](@ref) additionally returns a model `sysp` whose matrices have `Particles` entries drawn from the asymptotic normal distribution of the prediction-error estimate. For a single output, the covariance of this distribution is the inverse of the information matrix ``\sum_t ψ_t Λ^{-1} ψ_t^T``, where ``ψ_t`` is the gradient of the one-step prediction error with respect to the parameters and ``Λ`` is the covariance of the prediction errors, evaluated at the optimum; for multiple outputs, a sandwich covariance accounts for the unweighted criterion that `newpem` minimizes. The inverse is formed after the directions of the similarity transformations, along which the prediction errors do not change, are removed and the initial state is eliminated as a nuisance parameter, see the docstring of [`newpem`](@ref). All particles are perturbations of the parameter vector of the nominal model (of the unstabilized optimum if `stable` reflects unstable poles of the estimate) and are therefore expressed in the state basis of the nominal model, in contrast to the bootstrap models of [`subspaceid`](@ref). The example below uses the data set `d2` from the `subspaceid` example above.
+```@example ss
+res = newpem(d2, G.nx; show_trace = false, uncertainty = Val(true), nparticles = 100)
+magp = @unsafe bodev(res.sysp, w; balance = false)[1]
+mcplot(w, magp, xscale = :log10, yscale = :log10, alpha = 0.1, xlabel = "Frequency [rad/s]", ylabel = "Magnitude", lab = "")
+plot!(w, bodev(G, w)[1], lab = "True", c = :black)
+plot!(w, bodev(res.sys, w)[1], lab = "Estimate", c = :red, ls = :dash)
+```
+The asymptotic distribution assumes that the model structure contains the system that generated the data and requires `focus = :prediction`, `h = 1` and the quadratic criterion `metric = abs2`.
 
 
 ### Internals
@@ -211,13 +253,13 @@ ControlSystemIdentification.noise_model
 Video tutorials performing statespace estimation are available here:
 
 ```@raw html
-<iframe style="height: 315px; width: 560px" src="https://www.youtube.com/embed/LEZL7UjS2sY?si=u19Q1iIveG6Per3W" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+<iframe style="height: 315px; width: 560px" src="https://www.youtube.com/embed/LEZL7UjS2sY?si=u19Q1iIveG6Per3W" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 ```
 
 ```@raw html
-<iframe style="height: 315px; width: 560px" src="https://www.youtube.com/embed/4fzElP1xeAw?si=bAhIljvyuTHg32H8" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+<iframe style="height: 315px; width: 560px" src="https://www.youtube.com/embed/4fzElP1xeAw?si=bAhIljvyuTHg32H8" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 ```
 
 ```@raw html
-<iframe style="height: 315px; width: 560px" src="https://www.youtube.com/embed/z8o83UORuqQ" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+<iframe style="height: 315px; width: 560px" src="https://www.youtube.com/embed/z8o83UORuqQ" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
 ```

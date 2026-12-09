@@ -32,9 +32,11 @@ The ARX, PBSID and PEM methods are consistent in the presence of output feedback
 The controller in these experiments feeds back the measured output without delay, so the input at time ``k`` is correlated with the noise at time ``k``. The plant is known to be strictly proper, and all methods are therefore restricted to ``D = 0``: ARX through its input delay, `newpem` by default, and `pbsid` through the keyword `zeroD = true`.
 
 ```@example closedloop
-using ControlSystemsBase, ControlSystemIdentification, Plots
+using ControlSystemsBase, ControlSystemIdentification, Plots, MonteCarloMeasurements, Random
 gr(fmt=:png) # hide
+Random.seed!(1)
 G = tf(1, [1, -0.9], 1) # True system
+w = exp10.(range(-2, log10(pi), length=200))
 
 function generate_data(u; T)
     E = c2d(tf(1 / 100, [1, 0.01, 0.1]), 1) # Noise model for colored noise 
@@ -49,39 +51,48 @@ function generate_data(u; T)
     d
 end
 
-function estimate_and_plot(d, nx=1; title, focus=:prediction)
+function estimate_and_plot(d, nx=1; title, focus=:prediction, uncertainty=true)
     Gh1 = arx(d, 1, 1)
 
-    sys0 = subspaceid(d, nx; focus)
+    sys0, sys0p = subspaceid(d, nx; focus, uncertainty=Val(true), nboot=100)
 
     sys_pbsid = pbsid(d, nx; zeroD=true)
 
-    Gh2, _ = ControlSystemIdentification.newpem(d, nx; sys0, focus)
+    res = ControlSystemIdentification.newpem(d, nx; sys0, focus, show_trace=false, uncertainty=Val(uncertainty), nparticles=100)
 
     figb = bodeplot(
-        [G, Gh1, sys0.sys, sys_pbsid.sys, Gh2.sys];
+        [G, Gh1, sys0.sys, sys_pbsid.sys, res.sys], w;
         ticks = :default,
         title,
         lab = ["True system" "ARX" "Subspace" "PBSID" "PEM"],
         plotphase = false,
     )
+    if uncertainty
+        # The pivoting in freqresp compares numbers, and balancing is not defined for Particles
+        for (i, sysp) in ((3, sys0p), (5, res.sysp))
+            magp = vec(@unsafe bodev(sysp, w; balance=false)[1])
+            plot!(figb, w, magp; c=i, lab="")
+        end
+    end
 
     figd = plot(d)
     plot(figb, figd)
 end
 ```
 
-In the first experiment, we have **no reference excitation**, with a small amount of data ($T=80$), we get terrible estimates
+The subspace and PEM estimates are computed with `uncertainty = Val(true)`, and the frequency responses of their particles are shown as bands together with the frequency responses of the nominal estimates. The particles of [`subspaceid`](@ref) are obtained with a residual bootstrap, in which data are simulated with the estimated model and the recorded input, i.e., without the feedback, and the particles of [`newpem`](@ref) are drawn from the asymptotic distribution of the prediction-error estimate. Neither of the uncertainty estimates accounts for bias, such as the bias of the subspace-based method caused by the feedback. The asymptotic distribution of the PEM estimate further assumes that the model structure contains the system; the first-order models below do not contain the second-order noise dynamics, and the bands describe the variance of the estimates within the first-order model structure.
+
+In the first experiment, we have **no reference excitation**. Since the input is $u = -Ly$ exactly, the recorded data are explained equally well by many models, for example by the static model $y = -u/L$, and $G$ is not identifiable. With a small amount of data ($T=80$), the estimates are accordingly far from the true system. The information matrix of the prediction-error estimate is singular, and [`newpem`](@ref) with `uncertainty = Val(true)` throws an error stating that the parameters are not locally identifiable. The residual bootstrap of [`subspaceid`](@ref) simulates data without the feedback, which are informative, and the resulting particles do not reflect the lack of identifiability. The uncertainty estimates are therefore omitted in this experiment.
 ```@example closedloop
 L = 0.5 # Feedback gain u = -L*x
 u = (x, t) -> -L * x
 title = "-Lx"
-estimate_and_plot(generate_data(u, T=80), title=title*",  T=80")
+estimate_and_plot(generate_data(u, T=80), title=title*",  T=80", uncertainty=false)
 ```
 
 with a larger amount of data $T=8000$, we get equally terrible estimates
 ```@example closedloop
-estimate_and_plot(generate_data(u, T=8000), title=title*",  T=8000")
+estimate_and_plot(generate_data(u, T=8000), title=title*",  T=8000", uncertainty=false)
 ```
 
 This indicates that we can not hope to estimate a model if the system is driven by noise only.
