@@ -446,3 +446,175 @@ end
     sysh, x0h, opt = newpem(d, nx; output_nonlinearity, input_nonlinearity, nlp=p0, show_trace=false, focus = :simulation)
     @test x0h isa Vector
 end
+
+@testset "newpem uncertainty" begin
+    using MonteCarloMeasurements: Particles, pmean, pstd, vecindex, @unsafe
+    Ts = 0.1
+    G = ss(c2d(tf(1, [1, 0.4, 1]), Ts))
+    N = 2000
+    u = randn(MersenneTwister(0), 1, N)
+    y = lsim(G, u).y .+ 0.05 .* randn(MersenneTwister(1), 1, N)
+    d = iddata(y, u, Ts)
+
+    r0 = newpem(d, 2; show_trace = false)
+    r = newpem(d, 2; show_trace = false, uncertainty = Val(true), nparticles = 50, rng = MersenneTwister(2))
+    @test keys(r) == (:sys, :x0, :res, :nlp, :sysp)
+    sysh, x0h, opt = r # positional destructuring as for uncertainty = Val(false)
+    @test sysh === r.sys
+    # The nominal result is unchanged by the uncertainty computation
+    @test r.sys.A == r0.sys.A && r.sys.B == r0.sys.B && r.sys.C == r0.sys.C && r.sys.K == r0.sys.K
+    @test r.x0 == r0.x0
+    @test Optim.minimizer(r.res) == Optim.minimizer(r0.res)
+
+    sysp = r.sysp
+    @test sysp isa ControlSystemIdentification.PredictionStateSpace
+    @test eltype(sysp.A) == Particles{Float64, 50}
+    @test size(sysp.A) == (2, 2) && size(sysp.B) == (2, 1) && size(sysp.C) == (1, 2) && size(sysp.K) == (2, 1)
+    @test size(sysp.D) == (1, 1) && all(iszero, pmean.(sysp.D))
+    @test sysp.R ≈ [0.05^2;;] rtol = 0.1 # the sample covariance of the prediction errors with the estimated initial state
+    @test r.sys.R ≈ [0.05^2;;] rtol = 0.1 # the nominal innovation covariance is not inflated by the initial transient
+    @test r.sys.R ≈ sysp.R
+    @test all(pmean.(sysp.S) .≈ pmean.(sysp.K) * sysp.R)
+    # The particles are perturbations of the nominal parametrization: A is tridiagonal and the mean is close to the nominal model
+    @test maximum(abs, pmean.(sysp.A) - r.sys.A) < 0.01
+    @test maximum(abs, pmean.(sysp.C) - r.sys.C) < 0.1 * maximum(abs, r.sys.C)
+    A1 = vecindex.(sysp.A, 1)
+    @test size(A1) == (2, 2)
+
+    # Reproducibility with a seeded random number generator
+    r2 = newpem(d, 2; show_trace = false, uncertainty = Val(true), nparticles = 50, rng = MersenneTwister(2))
+    @test all(vecindex.(r2.sysp.A, 7) .== vecindex.(sysp.A, 7))
+    @test all(vecindex.(r2.sysp.K, 7) .== vecindex.(sysp.K, 7))
+    r3 = newpem(d, 2; show_trace = false, uncertainty = Val(true), nparticles = 50, rng = MersenneTwister(3))
+    @test vecindex.(r3.sysp.A, 7) != vecindex.(sysp.A, 7)
+
+    # The names of the returned fields are inferred from the type of `uncertainty`
+    inferred_keys(U) = Base.unwrap_unionall(only(Base.return_types(Core.kwcall, Tuple{@NamedTuple{show_trace::Bool, uncertainty::U}, typeof(newpem), typeof(d), Int}))).parameters[1]
+    @test inferred_keys(Val{true}) == (:sys, :x0, :res, :nlp, :sysp)
+    @test inferred_keys(Val{false}) == (:sys, :x0, :res, :nlp)
+
+    # Unsupported settings
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(true), focus = :simulation)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(true), h = 2)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(true), metric = abs)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, uncertainty = Val(1))
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, weighting = :foo)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, weighting = :ml, focus = :simulation)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, weighting = :ml, h = 2)
+    @test_throws ArgumentError newpem(d, 2; show_trace = false, weighting = :ml, metric = abs)
+
+    # For a single output, the maximum-likelihood weighting is a scalar and leaves the estimate unchanged
+    rml = newpem(d, 2; show_trace = false, weighting = :ml)
+    @test freqresptest(r.sys.sys, rml.sys.sys) < 1e-4
+    @test rml.sys.R ≈ r.sys.R rtol = 1e-4
+
+    # The prediction errors are invariant along the similarity directions, which are removed from the covariance
+    let p = Optim.minimizer(r.res)
+        Z = ControlSystemIdentification.tridiagonal_similarity_directions(p, 1, 1, 2, true, 0)
+        @test size(Z, 2) == 3 * 2 - 2
+    end
+
+    # Multiple inputs and outputs, nonzero D
+    Gm = ss(c2d(ss(tf(1, [1, 0.4, 1])) * [1 0.5] , Ts))
+    Gm = [Gm; 0.5Gm]
+    um = randn(MersenneTwister(4), 2, N)
+    ym = lsim(Gm, um).y .+ 0.05 .* randn(MersenneTwister(5), 2, N)
+    dm = iddata(ym, um, Ts)
+    rm = newpem(dm, 2; show_trace = false, zeroD = false, uncertainty = Val(true), nparticles = 30, rng = MersenneTwister(6))
+    @test size(rm.sysp.D) == (2, 2) && eltype(rm.sysp.D) == Particles{Float64, 30}
+    @test all(pstd.(rm.sysp.D) .> 0)
+    @test size(rm.sysp.K) == (2, 2)
+
+    # Finite-difference Jacobian with autodiff = AutoFiniteDiff()
+    rf = newpem(d, 2; show_trace = false, uncertainty = Val(true), nparticles = 50, rng = MersenneTwister(2), autodiff = ControlSystemIdentification.AutoFiniteDiff())
+    @test eltype(rf.sysp.A) == Particles{Float64, 50}
+    let p = Optim.minimizer(rf.res), errfun = p -> vec(lsim(ControlSystemsBase.observer_predictor(ControlSystemIdentification.PredictionStateSpace(ControlSystemIdentification.vec2modal(p, 1, 1, 2, Discrete(Ts), true, true, zeros(1, 1), zeros(2, 1), 0)[1:2]..., 0, 0)), ControlSystemIdentification.predictiondata(d); x0 = p[end-1:end]).y .- d.y)
+        Σa = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 1, 1, 2, true, 0)[1]
+        Σf = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 1, 1, 2, true, 0, ControlSystemIdentification.AutoFiniteDiff())[1]
+        @test Σf ≈ Σa rtol = 1e-3
+    end
+
+    # Parameters that are not locally identifiable: an input gain that B compensates
+    @test_throws ErrorException newpem(d, 2; show_trace = false, uncertainty = Val(true), input_nonlinearity = (u, p) -> u .*= p[1], nlp = [1.0], iterations = 50)
+
+    # Multiple outputs with different noise levels: the covariance of the unweighted criterion, and the efficiency and covariance of the maximum-likelihood weighting
+    let N = 2000, σ = [0.1, 1.0], G1 = ss(0.9, 1, [1; 1;;], 0, 1)
+        u1 = randn(MersenneTwister(7), 1, N)
+        poles_est, poles_std, poles_est_ml, poles_std_ml = (Float64[] for _ in 1:4)
+        for i in 1:30
+            y1 = lsim(G1, u1).y .+ σ .* randn(MersenneTwister(200 + i), 2, N)
+            est = newpem(iddata(y1, u1, 1), 1; show_trace = false, uncertainty = Val(true), nparticles = 200, rng = MersenneTwister(i))
+            push!(poles_est, est.sys.A[1])
+            push!(poles_std, pstd(est.sysp.A[1]))
+            est = newpem(iddata(y1, u1, 1), 1; show_trace = false, uncertainty = Val(true), nparticles = 200, rng = MersenneTwister(i), weighting = :ml)
+            push!(poles_est_ml, est.sys.A[1])
+            push!(poles_std_ml, pstd(est.sysp.A[1]))
+        end
+        ratio = sqrt(mean(abs2, poles_std)) / std(poles_est)
+        ratio_ml = sqrt(mean(abs2, poles_std_ml)) / std(poles_est_ml)
+        efficiency = std(poles_est_ml) / std(poles_est)
+        @info "newpem uncertainty, two outputs with different noise levels, predicted / empirical pole standard deviation" ratio ratio_ml efficiency
+        @test 0.7 < ratio < 1.4
+        @test 0.7 < ratio_ml < 1.4
+        @test efficiency < 0.7 # the noisy output receives a smaller weight
+    end
+
+    # A refit that does not converge terminates the reweighting with a warning
+    @test_logs (:warn, r"refit") match_mode = :any newpem(dm, 2; show_trace = false, weighting = :ml, iterations = 1)
+
+    # The innovation covariance includes the nonlinearities, also for focus = :simulation, where K = 0 and S = K*R
+    let
+        yo = d.y .+ 5
+        rs = newpem(iddata(yo, d.u, Ts), 2; show_trace = false, focus = :simulation, sys0 = r.sys.sys, output_nonlinearity = (y, p) -> (y .+= 5))
+        @test rs.sys.R[1] < 4 * 0.05^2
+        @test all(iszero, rs.sys.K) && all(iszero, rs.sys.S)
+    end
+
+    # Maximum-likelihood weighting with correlated output noise: invariance to an invertible transformation of the outputs
+    let N = 2000, Gm2 = [1; 0.5;;] * ss(c2d(tf(1, [1, 0.4, 1]), Ts))
+        u2 = randn(MersenneTwister(8), 1, N)
+        Ln = [0.05 0; 0.4 0.5]
+        y2 = lsim(Gm2, u2).y .+ Ln * randn(MersenneTwister(9), 2, N)
+        M = [1 0.5; 0 2]
+        est = newpem(iddata(y2, u2, Ts), 2; show_trace = false, weighting = :ml)
+        estM = newpem(iddata(M * y2, u2, Ts), 2; show_trace = false, weighting = :ml)
+        @test estM.sys.R ≈ M * est.sys.R * M' rtol = 1e-3
+        @test freqresptest(M * est.sys.sys, estM.sys.sys) < 1e-2
+        # The one-step predictions, which depend on all of A, B, C, K and x0, transform with M
+        yp = predict(est.sys, iddata(y2, u2, Ts), est.x0)
+        ypM = predict(estM.sys, iddata(M * y2, u2, Ts), estM.x0)
+        @test norm(ypM - M * yp) / norm(M * yp) < 1e-3
+        # The covariance computation is invariant to a scaling of the output weight
+        let p = Optim.minimizer(est.res)
+            errfun = p -> begin
+                s, k, x0, _ = ControlSystemIdentification.vec2modal(p, 2, 1, 2, Discrete(Ts), true, true, zeros(2, 1), zeros(2, 2), 0)
+                vec(lsim(ControlSystemsBase.observer_predictor(ControlSystemIdentification.PredictionStateSpace(s, k, 0, 0)), ControlSystemIdentification.predictiondata(iddata(y2, u2, Ts)); x0).y .- y2)
+            end
+            Lw = cholesky(Hermitian(est.sys.R)).L
+            Σ1 = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 2, 1, 2, true, 0, ControlSystemIdentification.AutoForwardDiff(), Lw)[1]
+            Σ2 = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 2, 1, 2, true, 0, ControlSystemIdentification.AutoForwardDiff(), 3 * Lw)[1]
+            Σ0 = ControlSystemIdentification.pem_parameter_covariance(errfun, p, 2, 1, 2, true, 0)[1]
+            @test Σ2 ≈ Σ1
+            @test tr(Σ1) < tr(Σ0) # the weight Λ⁻¹ gives the smallest asymptotic covariance
+        end
+        # The estimate has a smaller innovation covariance determinant than the unweighted estimate
+        est0 = newpem(iddata(y2, u2, Ts), 2; show_trace = false)
+        @test logdet(est.sys.R) < logdet(est0.sys.R)
+    end
+
+    # Calibration: the standard deviation of the magnitude of the frequency response predicted by the particles is compared to the standard deviation over noise realizations
+    w = [0.3, 1.0, 3.0]
+    M = 30
+    results = map(1:M) do i
+        yi = lsim(G, u).y .+ 0.05 .* randn(MersenneTwister(100 + i), 1, N)
+        di = iddata(yi, u, Ts)
+        est = newpem(di, 2; show_trace = false, uncertainty = Val(true), nparticles = 100, rng = MersenneTwister(i))
+        mp = @unsafe bodev(est.sysp, w; balance = false)[1]
+        (vec(bodev(est.sys, w)[1]), pstd.(vec(mp)))
+    end
+    emp = vec(std(reduce(hcat, first.(results)), dims = 2))
+    pred = vec(sqrt.(mean(abs2, reduce(hcat, last.(results)), dims = 2)))
+    ratio = pred ./ emp
+    @info "newpem uncertainty calibration, predicted / empirical standard deviation" ratio
+    @test all(0.7 .< ratio .< 1.4)
+end
