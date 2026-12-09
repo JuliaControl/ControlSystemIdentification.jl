@@ -123,7 +123,7 @@ plot(
     plot(Y', title="Outputs", lab=["y1" "y2"]),
 )
 ```
-![id data](https://baggepinnen.github.io/ControlSystemIdentification.jl/stable/nonlinear/31701faf.png)
+![id data](https://JuliaControl.github.io/ControlSystemIdentification.jl/stable/nonlinear/31701faf.png)
 
 ## Perform estimation
 We package the input and output data arrays `Y` and `U` into an [`iddata`](@ref) object and define some initial guesses for the parameters and the initial state. We also define the covariance matrices for the process and measurement noise. These matrices allow us to specify how much we "trust" the model and how much we trust the measurements. We finally call [`ControlSystemIdentification.nonlinear_pem`](@ref) to estimate the parameters.
@@ -151,7 +151,7 @@ We may visualize how well the model performs by simulating it and comparing the 
 ```julia
 simplot(model, d, layout=2)
 ```
-![result](https://baggepinnen.github.io/ControlSystemIdentification.jl/stable/nonlinear/4a1309fc.png)
+![result](https://JuliaControl.github.io/ControlSystemIdentification.jl/stable/nonlinear/4a1309fc.png)
 
 
 The fitting should be quite fast:
