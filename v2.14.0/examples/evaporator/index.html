@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Evaporator · ControlSystemIdentification Documentation</title><meta name="title" content="Evaporator · ControlSystemIdentification Documentation"/><meta property="og:title" content="Evaporator · ControlSystemIdentification Documentation"/><meta property="twitter:title" content="Evaporator · ControlSystemIdentification Documentation"/><meta name="description" content="Documentation for ControlSystemIdentification Documentation."/><meta property="og:description" content="Documentation for ControlSystemIdentification Documentation."/><meta property="twitter:description" content="Documentation for ControlSystemIdentification Documentation."/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../../">ControlSystemIdentification Documentation</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><a class="tocitem" href="../../iddata/">Identification data</a></li><li><a class="tocitem" href="../../input_signals/">Input signal generation</a></li><li><a class="tocitem" href="../../ss/">State-space estimation</a></li><li><a class="tocitem" href="../../tf/">Transfer-function estimation</a></li><li><a class="tocitem" href="../../impulse/">Impulse-response estimation</a></li><li><a class="tocitem" href="../../freq/">Frequency-domain estimation</a></li><li><a class="tocitem" href="../../validation/">Validation</a></li><li><a class="tocitem" href="../../nonlinear/">Nonlinear identification</a></li><li><span class="tocitem">Examples</span><ul><li><a class="tocitem" href="../temp/">Temperature control</a></li><li><a class="tocitem" href="../closed_loop_id/">Identification in closed loop</a></li><li><a class="tocitem" href="../unstable_systems/">Identification of unstable systems</a></li><li><a class="tocitem" href="../delayest/">Delay estimation</a></li><li><a class="tocitem" href="../ballandbeam/">Ball and beam</a></li><li><a class="tocitem" href="../flexible_robot/">Flexible robot arm</a></li><li><a class="tocitem" href="../glass_furnace/">Glass furnace</a></li><li class="is-active"><a class="tocitem" href>Evaporator</a></li><li><a class="tocitem" href="../hair_dryer/">Hair dryer</a></li><li><a class="tocitem" href="../varx/">VARX model</a></li><li><a class="tocitem" href="../hammerstein_wiener/">Nonlinear belt drive</a></li><li><a class="tocitem" href="../lpv/">LPV identification</a></li><li><a class="tocitem" href="../modelingtoolkit/">Fit parameters of ModelingToolkit model</a></li></ul></li><li><a class="tocitem" href="../../api/">API</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">Examples</a></li><li class="is-active"><a href>Evaporator</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Evaporator</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/JuliaControl/ControlSystemIdentification.jl" title="View the repository on GitHub"><span class="docs-icon fa-brands"></span><span class="docs-label is-hidden-touch">GitHub</span></a><a class="docs-navbar-link" href="https://github.com/JuliaControl/ControlSystemIdentification.jl/blob/master/docs/src/examples/evaporator.md" title="Edit source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><p>In this example, we will estimate a model for a four-stage evaporator to reduce the water content of a product, for example milk. The 3 inputs are feed flow, vapor flow to the first evaporator stage and cooling water flow. The three outputs are the dry matter content, the flow and the temperature of the outcoming product.</p><p>The example comes from <a href="https://homes.esat.kuleuven.be/~smc/daisy/daisydata.html">STADIUS&#39;s Identification Database</a> </p><blockquote><p>Zhu Y., Van Overschee P., De Moor B., Ljung L., Comparison of three classes of identification methods. Proc. of SYSID &#39;94, </p></blockquote><pre><code class="language-julia hljs">using DelimitedFiles, Plots
+using ControlSystemIdentification, ControlSystemsBase
+
+url = &quot;https://ftp.esat.kuleuven.be/pub/SISTA/data/process_industry/evaporator.dat.gz&quot;
+zipfilename = &quot;/tmp/evaporator.dat.gz&quot;
+path = Base.download(url, zipfilename)
+run(`gunzip -f $path`)
+data = readdlm(path[1:end-3])
+# Inputs:
+# 	u1: feed flow to the first evaporator stage
+# 	u2: vapor flow to the first evaporator stage
+# 	u3: cooling water flow
+# Outputs:
+# 	y1: dry matter content
+# 	y2: flow of the outcoming product
+# 	y3: temperature of the outcoming product
+u = data[:, 1:3]&#39;
+y = data[:, 4:6]&#39;
+d = iddata(y, u, 1)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">InputOutput data of length 6305, 3 outputs, 3 inputs, Ts = 1</code></pre><p>The input consists of two heating inputs and one cooling input, while there are 6 outputs from temperature sensors in a cross section of the furnace.</p><p>Before we estimate any model, we inspect the data</p><pre><code class="language-julia hljs">plot(d, layout=6)</code></pre><img src="7befdc2f.svg" alt="Example block output"/><p>We split the data in two, and use the first part for estimation and the second for validation. A model of order around 8 is reasonable (the paper uses 6-13). This system requires the option <code>zeroD=false</code> to be able to capture a direct feedthrough, otherwise the fit will always be rather poor.</p><pre><code class="language-julia hljs">dtrain = d[1:3300] # first experiment ends after 3300 seconds
+dval = d[3301:end]
+
+model,_ = newpem(dtrain, 8, zeroD=false)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">Iter     Function value   Gradient norm
+     0     8.181287e+02     6.236310e+02
+ * time: 5.412101745605469e-5
+    50     7.954012e+02     7.629409e+02
+ * time: 1.800502061843872
+   100     7.840213e+02     1.951719e+02
+ * time: 3.091839075088501
+   150     7.722286e+02     3.453360e+02
+ * time: 4.316044092178345
+   200     7.430759e+02     4.585825e+02
+ * time: 5.5209290981292725
+   250     7.392708e+02     6.265913e+01
+ * time: 6.728770971298218
+   300     7.382933e+02     1.226361e+02
+ * time: 7.941976070404053
+   350     7.377204e+02     1.160540e+01
+ * time: 9.144085168838501
+   400     7.376086e+02     1.397762e+01
+ * time: 10.34505319595337
+   450     7.375642e+02     3.448029e+01
+ * time: 11.578408002853394
+   500     7.375384e+02     5.808143e+00
+ * time: 12.781934976577759
+   550     7.375344e+02     4.475152e+00
+ * time: 13.986205101013184
+   600     7.375336e+02     3.412699e+00
+ * time: 15.192119121551514
+   650     7.375307e+02     2.219353e+01
+ * time: 16.393952131271362
+   700     7.375247e+02     1.845704e+01
+ * time: 17.604146003723145
+   750     7.375160e+02     4.167039e+01
+ * time: 18.837292194366455
+   800     7.374954e+02     2.780160e+01
+ * time: 20.046353101730347
+   850     7.374889e+02     3.319198e+00
+ * time: 21.268485069274902
+   900     7.374850e+02     6.957118e+01
+ * time: 22.475792169570923
+   950     7.374826e+02     1.132763e+01
+ * time: 23.689731121063232
+  1000     7.374801e+02     2.481025e+01
+ * time: 24.888092041015625
+  1050     7.374785e+02     2.122982e+01
+ * time: 26.087255001068115
+  1100     7.374775e+02     8.250223e+00
+ * time: 27.304681062698364
+  1150     7.374768e+02     4.435996e+00
+ * time: 28.511998176574707
+  1200     7.374764e+02     2.290673e+01
+ * time: 29.718334197998047
+  1250     7.374759e+02     1.782797e+01
+ * time: 30.9209201335907
+  1300     7.374756e+02     4.766379e+00
+ * time: 32.124250173568726
+  1350     7.374753e+02     9.017785e+00
+ * time: 33.3313992023468
+  1400     7.374751e+02     3.325964e+00
+ * time: 34.54748606681824
+  1450     7.374750e+02     9.371893e-01
+ * time: 35.74988913536072
+  1500     7.374750e+02     1.587609e+00
+ * time: 36.94929218292236
+  1550     7.374750e+02     9.478469e+00
+ * time: 38.15172719955444
+  1600     7.374749e+02     2.087375e+01
+ * time: 39.35148215293884
+  1650     7.374748e+02     5.545634e+00
+ * time: 40.556329011917114
+  1700     7.374748e+02     9.474533e-01
+ * time: 41.77772307395935
+  1750     7.374748e+02     6.788011e+00
+ * time: 42.98102903366089
+  1800     7.374747e+02     1.057878e+01
+ * time: 44.182576179504395
+  1850     7.374747e+02     3.971377e+00
+ * time: 45.38262104988098
+  1900     7.374747e+02     3.351012e+00
+ * time: 46.583614110946655
+  1950     7.374746e+02     5.070520e+00
+ * time: 47.78677415847778
+  2000     7.374746e+02     4.259466e+01
+ * time: 48.9838080406189
+  2050     7.374745e+02     7.366578e+00
+ * time: 50.19351410865784
+  2100     7.374745e+02     1.021491e+01
+ * time: 51.390496015548706
+  2150     7.374745e+02     2.005988e+00
+ * time: 52.59189820289612
+  2200     7.374745e+02     1.520460e+00
+ * time: 53.78964114189148
+  2250     7.374745e+02     9.991395e+00
+ * time: 54.98424005508423
+  2300     7.374745e+02     2.938474e+00
+ * time: 56.18345808982849
+  2350     7.374745e+02     2.207929e+00
+ * time: 57.39594912528992
+  2400     7.374745e+02     4.494332e+00
+ * time: 58.60627198219299
+  2450     7.374745e+02     1.743395e-01
+ * time: 59.80515098571777
+  2500     7.374745e+02     8.954097e+00
+ * time: 60.99903202056885
+  2550     7.374745e+02     6.196486e+00
+ * time: 62.209295988082886
+  2600     7.374745e+02     2.433414e+00
+ * time: 63.41634511947632
+  2650     7.374745e+02     8.118334e-01
+ * time: 64.62427711486816
+  2700     7.374745e+02     3.919191e-01
+ * time: 65.85232996940613
+  2750     7.374745e+02     1.498946e+00
+ * time: 67.05450415611267
+  2800     7.374745e+02     6.816772e-02
+ * time: 68.2538549900055
+  2850     7.374745e+02     5.918726e-01
+ * time: 69.45220708847046
+  2900     7.374745e+02     7.207142e-01
+ * time: 70.65707302093506
+  2950     7.374745e+02     1.638587e+00
+ * time: 71.86067914962769
+  3000     7.374745e+02     2.058091e+00
+ * time: 73.06926012039185
+  3050     7.374745e+02     2.372728e+00
+ * time: 74.2668981552124
+  3100     7.374745e+02     1.020234e+00
+ * time: 75.47351503372192
+  3150     7.374745e+02     8.115147e+00
+ * time: 76.67361307144165
+  3200     7.374745e+02     3.853627e+00
+ * time: 77.88112998008728
+  3250     7.374745e+02     7.311241e+00
+ * time: 79.11718106269836
+  3300     7.374745e+02     9.858860e-01
+ * time: 80.33976101875305
+  3350     7.374745e+02     1.651803e+01
+ * time: 81.55102896690369
+  3400     7.374744e+02     3.620253e+00
+ * time: 82.74649906158447
+  3450     7.374744e+02     2.807043e+01
+ * time: 83.95199608802795
+  3500     7.374744e+02     1.226235e+01
+ * time: 85.14791417121887
+  3550     7.374744e+02     4.143582e+00
+ * time: 86.35569906234741
+  3600     7.374744e+02     1.272794e-01
+ * time: 87.5616340637207
+  3650     7.374744e+02     1.753736e+00
+ * time: 88.78902506828308
+  3700     7.374744e+02     4.134394e+00
+ * time: 90.0020341873169
+  3750     7.374744e+02     1.526746e+00
+ * time: 91.1984920501709
+  3800     7.374744e+02     2.374743e+00
+ * time: 92.4060389995575
+  3850     7.374744e+02     4.500456e+00
+ * time: 93.60878300666809
+  3900     7.374744e+02     6.717446e+00
+ * time: 94.8134331703186
+  3950     7.374744e+02     1.130435e+01
+ * time: 96.03941202163696
+  4000     7.374744e+02     1.941427e+01
+ * time: 97.22925806045532
+  4050     7.374744e+02     7.792658e+00
+ * time: 98.43945407867432
+  4100     7.374744e+02     2.475777e+00
+ * time: 99.63560819625854</code></pre><pre><code class="language-julia hljs">predplot(model, dval, h=1, layout=d.ny)
+predplot!(model, dval, h=5, ploty=false)</code></pre><img src="78c5510b.svg" alt="Example block output"/><p>The figures above show the result of predicting <span>$h={1, 5}$</span> steps into the future.</p><p>We can visualize the estimated model in the frequency domain as well. </p><pre><code class="language-julia hljs">w = exp10.(LinRange(-2, log10(pi/d.Ts), 200))
+sigmaplot(model.sys, w, lab=&quot;PEM&quot;, plotphase=false)</code></pre><img src="6862bc59.svg" alt="Example block output"/><p>Let&#39;s compare prediction performance to the paper</p><pre><code class="language-julia hljs">ys = predict(model, dval, h=5)
+ControlSystemIdentification.mse(dval.y-ys)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">3×1 Matrix{Float64}:
+ 0.07031916900033243
+ 0.16015214599803598
+ 0.020895516274321808</code></pre><p>The authors got the following errors: [0.24, 0.39, 0.14]</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../glass_furnace/">« Glass furnace</a><a class="docs-footer-nextpage" href="../hair_dryer/">Hair dryer »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 9 December 2026 11:54">Wednesday 9 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
