@@ -106,16 +106,12 @@ title = "-Lx + 5sin(t)"
 estimate_and_plot(generate_data(u, T=80), title=title*",  T=80")
 ```
 
-In this case, ARX and PEM perform well, while the subspace-based methods do not
+In this case, ARX, PBSID and PEM perform well, while the standard subspace method does not
 ```@example closedloop
 estimate_and_plot(generate_data(u, T=8000), title=title*",  T=8000")
 ```
 
-More data does not help the subspace-based methods. For the standard subspace method, the reason is the bias caused by the feedback. For PBSID, the reason is insufficient excitation: with ``u = -Ly + r``, the past inputs and outputs are related through ``u + Ly = r``, and the ``p`` delayed samples of the sinusoid ``r`` span only a two-dimensional space. The regressor matrix of the VARX predictor of order ``p`` thus has rank ``p+2`` rather than ``2p``, and the Markov parameters of the predictor are not uniquely determined for ``p > 2``. ARX and PEM with a first-order model require only two independent regressors. With past and future horizons of two, the PBSID estimate is accurate also for this data set, at the expense of a larger truncation error of the predictor
-```@example closedloop
-d = generate_data(u, T=80)
-bodeplot([G, pbsid(d, 1; zeroD=true).sys, pbsid(d, 1; zeroD=true, f=2, p=2).sys], ticks=:default, plotphase=false, lab=["True system" "PBSID, p = 12" "PBSID, p = 2"])
-```
+More data does not help the standard subspace method, whose estimate is biased by the feedback. A single sinusoid is a poor excitation signal for closed-loop identification: since ``u + Ly = r``, the delayed samples of the past inputs and outputs span only a low-dimensional space, and the order of the VARX predictor that [`pbsid`](@ref) can determine from the data is limited to two. The default horizons of `pbsid` account for this, see [`ControlSystemIdentification.pbsid_horizons`](@ref).
 
 With **a more complex excitation** (random white-spectrum noise), all methods perform well despite a small amount of data
 ```@example closedloop

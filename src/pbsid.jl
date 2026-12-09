@@ -192,7 +192,7 @@ end
 """
     p, f = pbsid_horizons(y, u, nx)
 
-Default past horizon `p` and future horizon `f` of [`pbsid`](@ref) for output data `y` (`ny × N`), input data `u` (`nu × N`) and state dimension `nx`. The past horizon is the lag order of a VARX model selected by AIC ([`ControlSystemIdentification.varx_aic_lag`](@ref)) with the maximal lag order `N ÷ (6(nu + ny))` (at most 50), bounded below by `nx` (by `1` if `nx = :auto`), and `f = p`. Since the VARX model selected by AIC is the predictor that PBSID estimates, this choice also limits the order of the predictor to what the excitation of the data determines.
+Default past horizon `p` and future horizon `f` of [`pbsid`](@ref) for output data `y` (`ny × N`), input data `u` (`nu × N`) and state dimension `nx`. The past horizon is the lag order of a VARX model selected by AIC ([`ControlSystemIdentification.varx_aic_lag`](@ref)) with the maximal lag order `N ÷ (6(nu + ny))` (at most 50), bounded above by the largest lag order for which the past data are linearly independent ([`ControlSystemIdentification.pbsid_full_rank_lag`](@ref)) and below by `nx` (by `1` if `nx = :auto`), and `f = p`. Since the VARX model selected by AIC is the predictor that PBSID estimates, this choice limits the order of the predictor to what the data determine. The upper bound applies, for example, to closed-loop data with a periodic reference signal of few frequencies, for which the delayed samples of ``u + Ly`` are linearly dependent and the Markov parameters of a VARX predictor of higher order are not uniquely determined.
 """
 function pbsid_horizons(y, u, nx)
     ny, N = size(y)
@@ -204,6 +204,25 @@ function pbsid_horizons(y, u, nx)
     catch
         lo
     end
-    p = max(k, lo)
+    p = max(min(k, pbsid_full_rank_lag(y, u, kmax)), lo)
     p, p
+end
+
+"""
+    k = pbsid_full_rank_lag(y, u, kmax)
+
+Return the largest lag order `k ≤ kmax` for which the past data `[u(t-j); y(t-j)]`, `j = 1, …, k`, are linearly independent, determined from the diagonal of the triangular factor of the regressors ordered by lag.
+"""
+function pbsid_full_rank_lag(y, u, kmax)
+    ny, N = size(y)
+    nu = size(u, 1)
+    nz = nu + ny
+    t = kmax+1:N
+    Φ = reduce(vcat, [[u[:, t .- j]; y[:, t .- j]] for j in 1:kmax])
+    dR = abs.(diag(qr(Float64.(Φ')).R))
+    tol = sqrt(eps()) * maximum(dR)
+    for k in 1:kmax
+        all(>(tol), @view(dR[(k-1)*nz+1:k*nz])) || return k - 1
+    end
+    kmax
 end

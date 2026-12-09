@@ -171,5 +171,9 @@ using ControlSystemIdentification: pbsid
         end
         d = iddata(y', u', 1)
         @test_logs (:warn, r"rank") match_mode = :any pbsid(d, 1; zeroD = true, f = 5)
+        # The default past horizon is limited to the lag order with linearly independent regressors
+        @test ControlSystemIdentification.pbsid_full_rank_lag(d.y, d.u, 10) == 2
+        @test ControlSystemIdentification.pbsid_horizons(d.y, d.u, 1) == (2, 2)
+        @test_logs pbsid(d, 1; zeroD = true)
     end
 end
