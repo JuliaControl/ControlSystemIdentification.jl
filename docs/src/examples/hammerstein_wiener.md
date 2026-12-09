@@ -28,9 +28,9 @@ end
 plot(plot.(iddatas)...)
 
 d = iddatas[1] # We use one dataset for estimation 
-coherenceplot(d)
+coherenceplot(d, (; uncertainty=Val(:analytic)))
 ```
-The [`coherenceplot`](@ref), a measure of how well a linear model describes the relation between input and output, unsurprisingly indicates that the system is nonlinear. Before estimating a linear model, it's good practice to inspect this non-parametric measure of linearity.
+The [`coherenceplot`](@ref), a measure of how well a linear model describes the relation between input and output, unsurprisingly indicates that the system is nonlinear. The band shows ± two standard deviations of the coherence estimate, computed under the assumption of Gaussian signals, see [`coherence`](@ref). Before estimating a linear model, it's good practice to inspect this non-parametric measure of linearity.
 
 
 ```@example beltdrive

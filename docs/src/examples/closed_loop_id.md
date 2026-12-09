@@ -29,9 +29,10 @@ We start by defining a model of the true system, a function that simulates some 
 The ARX and PEM methods are theoretically unbiased in the presence of output feedback, see [^Ljung], while the subspace-based method is not. (Note: the subspace-based method is used to form the initial guess for the iterative PEM algorithm)
 
 ```@example closedloop
-using ControlSystemsBase, ControlSystemIdentification, Plots
+using ControlSystemsBase, ControlSystemIdentification, Plots, MonteCarloMeasurements
 gr(fmt=:png) # hide
 G = tf(1, [1, -0.9], 1) # True system
+w = exp10.(range(-2, log10(pi), length=200))
 
 function generate_data(u; T)
     E = c2d(tf(1 / 100, [1, 0.01, 0.1]), 1) # Noise model for colored noise 
@@ -46,39 +47,48 @@ function generate_data(u; T)
     d
 end
 
-function estimate_and_plot(d, nx=1; title, focus=:prediciton)
+function estimate_and_plot(d, nx=1; title, focus=:prediction, pem_uncertainty=true)
     Gh1 = arx(d, 1, 1)
 
-    sys0 = subspaceid(d, nx; focus)
-    tf(sys0)
+    sys0, sys0p = subspaceid(d, nx; focus, uncertainty=Val(true), nboot=100)
 
-    Gh2, _ = ControlSystemIdentification.newpem(d, nx; sys0, focus)
-    tf(Gh2)
+    res = ControlSystemIdentification.newpem(d, nx; sys0, focus, show_trace=false, uncertainty=Val(pem_uncertainty), nparticles=100)
 
     figb = bodeplot(
-        [G, Gh1, sys0.sys, Gh2.sys];
+        [G, Gh1], w;
         ticks = :default,
         title,
-        lab = ["True system" "ARX" "Subspace" "PEM"],
+        lab = ["True system" "ARX"],
         plotphase = false,
     )
+    # The pivoting in freqresp compares numbers, and balancing is not defined for Particles
+    magp = vec(@unsafe bodev(sys0p, w; balance=false)[1])
+    plot!(figb, w, magp; c=3, lab="Subspace")
+    if pem_uncertainty
+        magp = vec(@unsafe bodev(res.sysp, w; balance=false)[1])
+        plot!(figb, w, magp; c=4, lab="PEM")
+    else
+        bodeplot!(figb, res.sys, w; plotphase=false, c=4, lab="PEM")
+    end
 
     figd = plot(d)
     plot(figb, figd)
 end
 ```
 
-In the first experiment, we have **no reference excitation**, with a small amount of data ($T=80$), we get terrible estimates
+The subspace and PEM estimates are computed with `uncertainty = Val(true)`, and the frequency responses of their particles are shown as bands around the nominal responses. The particles of [`subspaceid`](@ref) are obtained with a residual bootstrap, in which data are simulated with the estimated model in open loop, and the particles of [`newpem`](@ref) are drawn from the asymptotic distribution of the prediction-error estimate. Neither of the uncertainty estimates accounts for bias, such as the bias of the subspace-based method caused by the feedback.
+
+In the first experiment, we have **no reference excitation**, with a small amount of data ($T=80$), we get terrible estimates. Since the input is $u = -Ly$ exactly, the information matrix of the prediction-error estimate is singular, and [`newpem`](@ref) with `uncertainty = Val(true)` throws an error stating that the parameters are not locally identifiable. We therefore show the PEM estimate without uncertainty in this experiment.
 ```@example closedloop
 L = 0.5 # Feedback gain u = -L*x
 u = (x, t) -> -L * x
 title = "-Lx"
-estimate_and_plot(generate_data(u, T=80), title=title*",  T=80")
+estimate_and_plot(generate_data(u, T=80), title=title*",  T=80", pem_uncertainty=false)
 ```
 
 with a larger amount of data $T=8000$, we get equally terrible estimates
 ```@example closedloop
-estimate_and_plot(generate_data(u, T=8000), title=title*",  T=8000")
+estimate_and_plot(generate_data(u, T=8000), title=title*",  T=8000", pem_uncertainty=false)
 ```
 
 This indicates that we can not hope to estimate a model if the system is driven by noise only.

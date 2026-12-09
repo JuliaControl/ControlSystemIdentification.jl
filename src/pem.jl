@@ -458,15 +458,15 @@ function pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl, autodiff = 
     JU = Jw * U
     JgU = Jg * U
     Hr = Symmetric(JU' * JU)
-    Gr = Symmetric(JgU' * JgU)
     sc = sqrt.(diag(Hr))
     Hn = Symmetric(Hr ./ (sc * sc'))
     if !(all(>(0), sc) && eigmin(Hn) > 1e-10)
         error("The information matrix of the prediction-error estimate is numerically singular after the removal of the similarity directions; the parameters are not locally identifiable and the asymptotic covariance is not defined.")
     end
-    Hi = inv(Hn) ./ (sc * sc')
-    Σr = Symmetric(Hi * Gr * Hi)
-    covfactor = U[:, 1:k] * cholesky(Symmetric(Σr[1:k, 1:k])).L
+    # Σr = Hr⁻¹ Gr Hr⁻¹ = F F' with F = Hr⁻¹ JgU'. The factor of the θ-block is obtained from the QR decomposition F[1:k, :]' = QR, F F' = R'R, which avoids the loss of positive definiteness in a Cholesky factorization of the explicitly formed product when Hr is ill-conditioned.
+    F = (Hn \ (JgU' ./ sc)) ./ sc
+    R = qr(F[1:k, :]').R
+    covfactor = U[:, 1:k] * R'
     covfactor * covfactor', covfactor, Λ
 end
 
