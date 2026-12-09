@@ -1,40 +1,28 @@
 """
-    pbsid(
-        data::InputOutputData,
-        nx = :auto;
-        verbose = false,
-        f = nx === :auto ? min(length(data) ÷ 20, 50) : 2nx + 10,  # future horizon
-        p = f,  # past horizon (must be >= f)
-        λ = 0.0,  # regularization parameter (Tikhonov)
-        weight = 0,  # 0 = PBSIDopt, 1 = CVA-like
-        zeroD = false,  # force D matrix to be zero
-        stable = true,
-        zeroD = false,
-        svd::F1 = svd!,
-        scaleU = true,
-    )
+    pbsid(data::InputOutputData, nx = :auto; f, p = f, weight = 0, zeroD = false, stable = true, scaleU = true, verbose = false, svd = svd!)
 
-Estimate a state-space model using the PBSID-opt algorithm.
+Estimate a state-space model in innovation form using the predictor-based subspace identification method PBSIDopt.
+
+The method first estimates a one-step VARX predictor of order `p`. The product of the extended observability matrix and the extended controllability matrix of the predictor is formed from the Markov parameters of the VARX model, and its singular value decomposition yields an estimate of the state sequence. The system matrices are finally obtained by linear regression on the estimated state sequence. Since only the one-step predictor is estimated, the innovation is uncorrelated with the regressors also when the data is collected in closed loop, and the method is consistent under feedback provided that the input is sufficiently exciting. If the controller has a direct feedthrough from the measured output to the input, the input at time ``k`` is correlated with the innovation at time ``k``, and `zeroD = true` is then required for consistency.
 
 # Arguments
 - `data`: Identification data [`iddata`](@ref)
-- `nx`: Model order (number of states). Use `:auto` for automatic selection.
-- `verbose`: Print diagnostic information
-- `f`: Future horizon for predictor construction
-- `p`: Past horizon for VARX model (must be >= f)
-- `λ`: Tikhonov regularization parameter for VARX estimation
-- `weight`: Weighting scheme: 0 = PBSIDopt (default), 1 = CVA-like recursive weighting
-- `zeroD`: If true, exclude direct feedthrough term D from VARX regression
-- `stable`: Stabilize unstable A matrix using eigenvalue reflection
-- `zeroD`: Force the D matrix to be zero in the final model
-- `svd`: SVD function to use
-- `scaleU`: Rescale inputs to have unit standard deviation
+- `nx`: State dimension. With `:auto`, the state dimension is chosen as the number of singular values larger than the geometric mean of the largest and the smallest singular value.
+- `f`: Future horizon, the number of block rows of the extended observability matrix. Defaults to `2nx + 10`.
+- `p`: Past horizon, the order of the VARX predictor (`p ≥ f`). The truncation of the predictor to `p` lags requires that ``(A-KC)^p`` is small. The data must be sufficiently exciting for all `p(n_u+n_y)` regressors of the predictor to be determined; with a periodic reference signal of few frequencies, this limits `p` (a warning is emitted if the regressor matrix is rank deficient).
+- `weight`: `0` for an unweighted singular value decomposition, `1` for the recursive weighting of the PBSID toolbox, in which block row ``h`` is augmented by the preceding block rows premultiplied by the output coefficients of the VARX predictor.
+- `zeroD`: Force the direct feedthrough `D` to be zero. Also excludes the current input from the VARX predictor.
+- `stable`: If the estimated `A` has eigenvalues on or outside the unit circle, project them into the unit disc with [`schur_stab`](@ref) and refit `B` and `K` for the modified `A`. Set `stable = false` to identify unstable plants.
+- `scaleU`: Scale the inputs to unit standard deviation during the estimation.
+- `verbose`: Print diagnostic information.
+- `svd`: The function used to compute the singular value decomposition.
 
 # Returns
-`N4SIDStateSpace` containing the identified system and covariance matrices.
+An [`N4SIDStateSpace`](@ref) containing the identified system, the Kalman gain, the joint covariance of the residuals of the state and output equations (`Q`, `R`, `S`), the solution `P` of the corresponding Riccati equation, the estimated initial state and the singular values.
 
 # References
-- Chiuso, A. (2007). The role of vector autoregressive modeling in predictor-based subspace identification.
+- Chiuso, A. (2007). The role of vector autoregressive modeling in predictor-based subspace identification. Automatica, 43(6).
+- van der Veen, G., van Wingerden, J.-W., Bergamasco, M., Lovera, M., Verhaegen, M. (2013). Closed-loop subspace identification methods: an overview. IET Control Theory & Applications, 7(10).
 """
 function pbsid(
     d::InputOutputData,
@@ -48,11 +36,15 @@ function pbsid(
     svd::F1 = svd!,
     scaleU = true,
 ) where {F1}
-
+    f >= 1 || throw(ArgumentError("The future horizon f must be at least 1"))
     nx !== :auto && f < nx && throw(ArgumentError("f must be at least nx"))
     p >= f || throw(ArgumentError("p (past horizon) must be >= f (future horizon)"))
-
-    y, u = copy(time2(output(d))), copy(time2(input(d)))
+    weight ∈ (0, 1) || throw(ArgumentError("weight must be 0 or 1"))
+    T = float(eltype(output(d)))
+    y = T.(time2(output(d)))
+    u = T.(time2(input(d)))
+    nu, ny = size(u, 1), size(y, 1)
+    length(d) - p >= p * (nu + ny) + nu || throw(ArgumentError("Too few samples for the VARX predictor of order p = $p"))
     Ts = sampletime(d)
 
     if scaleU
@@ -61,50 +53,26 @@ function pbsid(
         u ./= CU
     end
 
-    s, X, VARX = _pbsid_compute_x(u, y, f, p; weight, zeroD, svd)
+    s, X = _pbsid_compute_x(u, y, f, p; weight, zeroD, svd, verbose)
     S = s.S
 
     if nx === :auto
-        nx = sum(S .> sqrt(S[1] * S[end]))
+        nx = max(1, sum(S .> sqrt(S[1] * S[end])))
         verbose && @info "Choosing order $nx"
     end
-
+    nx <= length(S) || throw(ArgumentError("nx must be at most f*ny = $(length(S))"))
     verbose && @info "PBSIDopt: nx=$nx, f=$f, p=$p, weight=$weight"
 
     x = X[1:nx, :]
+    A, B, C, D, K, Q, R, Scov = _pbsid_mats(x, u, y, p; zeroD, stable, verbose)
+    fve = sum(S[1:nx]) / sum(S)
 
-    A, B, C, D, K = _pbsid_mats(x, u, y, f, p; stable, verbose)
-
-
-    # Return as N4SIDStateSpace
-    # N4SIDStateSpace(sys, K, Q, R, S, P, x0, singular_values)
-    # We'll compute approximate covariances from residuals
-    N_state = size(x, 2)
-    u_aligned = u[:, p+1:p+N_state]
-    y_aligned = y[:, p+1:p+N_state]
-
-    # Compute residuals for covariance estimation
-    e = y_aligned - C * x - D * u_aligned
-    x_pred = A * x[:, 1:end-1] + B * u_aligned[:, 1:end-1]
-    w = x[:, 2:end] - x_pred
-
-    fve = 1 - sum(abs2, e) / sum(abs2, y_aligned .- mean(y_aligned, dims=2))
-
-    Ns = size(e, 2)
-    R = (e * e') / Ns
-    Q = (w * w') / (Ns - 1)
-    Scov = zeros(nx, size(y, 1))  # cross-covariance (approximate as zero)
-
-    # Compute P from DARE if possible
     P = try
-        R_reg = R + 1e-10 * I
-        Ptmp, _, _ = ared(A', C', Q, R_reg)
-        Ptmp
+        MatrixEquations.ared(copy(A'), copy(C'), R, Q, Scov)[1]
     catch
-        Matrix{Float64}(I(nx))  # fallback to identity
+        verbose && @warn "The Riccati equation could not be solved, P is set to NaN"
+        fill(T(NaN), nx, nx)
     end
-
-    x0 = x[:, 1]  # initial state estimate
 
     if scaleU
         B = B ./ CU'
@@ -112,179 +80,106 @@ function pbsid(
     end
 
     sys = ss(A, B, C, D, Ts)
-
+    # The estimated state sequence starts at sample p+1, the initial state at sample 1 is estimated separately
+    x0 = try
+        estimate_x0(N4SIDStateSpace(sys, Q, R, Scov, K, P, zeros(T, nx), s, fve), d)
+    catch
+        zeros(T, nx)
+    end
     return N4SIDStateSpace(sys, Q, R, Scov, K, P, x0, s, fve)
 end
 
 
+function _pbsid_compute_x(u, y, f, p; weight=0, zeroD=false, svd=svd!, verbose=false)
+    nu, N = size(u)
+    ny = size(y, 1)
+    nz = nu + ny
+    T = eltype(y)
 
-function _pbsid_compute_x(u, y, f, p; weight=0, zeroD=false, svd)
-    # Get dimensions
-    r, N = size(u)  # r inputs, N samples
-    l = size(y, 1)  # l outputs
-    m = r + l       # combined dimension
-
-    # Check dimensions
-    @assert size(y, 2) == N "u and y must have the same number of samples"
-    @assert p >= f "p must be >= f"
-
-    # Number of usable samples after forming past/future windows
-    j = N - p - f + 1
-
-    # Construct past data matrix Z (stacked [u; y] history for p steps)
-    # Z has dimension (p*m) × j
-    Z = zeros(p * m, j)
+    # Column c of the past data matrix Z corresponds to sample k = p + c, and block i
+    # contains z(k-i) = [u(k-i); y(k-i)].
+    j = N - p
+    Z = zeros(T, p * nz, j)
     for i in 1:p
-        Z[(i-1)*m+1 : (i-1)*m+r, :] = u[:, p-i+1 : p-i+j]
-        Z[(i-1)*m+r+1 : i*m, :] = y[:, p-i+1 : p-i+j]
+        Z[(i-1)*nz+1 : (i-1)*nz+nu, :] = u[:, p-i+1 : N-i]
+        Z[(i-1)*nz+nu+1 : i*nz, :]     = y[:, p-i+1 : N-i]
     end
 
-    # Construct future output matrix Y (stacked outputs for f steps)
-    # Y has dimension (f*l) × j
-    Y = zeros(f * l, j)
-    for i in 1:f
-        Y[(i-1)*l+1 : i*l, :] = y[:, p+i : p+i+j-1]
+    # One-step VARX predictor y(k) = Σᵢ Ξᵢ z(k-i) + D u(k) + e(k), where Ξᵢ = C Ã^(i-1) [B̃ K],
+    # Ã = A - KC, B̃ = B - KD. Under feedback, e(k) is uncorrelated with the past data, but
+    # the future inputs in a multi-step predictor are correlated with past innovations.
+    Φ = zeroD ? Z : [Z; u[:, p+1:N]]
+    rΦ = rank(Φ)
+    if rΦ < size(Φ, 1)
+        @warn "The regressor matrix of the VARX predictor has rank $rΦ < $(size(Φ, 1)); the data is not sufficiently exciting for p = $p, and the Markov parameters of the predictor are not uniquely determined. Reduce p or use a reference signal with more frequency content."
+    end
+    VARX = (y[:, p+1:N] / Φ)[:, 1:p*nz]
+
+    # Γ_f K_p is formed from the Markov parameters of the predictor: block row h (h = 0,…,f-1),
+    # block column i contains C Ã^(h+i-1) [B̃ K] = Ξ_{h+i}, truncated to zero for h+i > p.
+    LK = zeros(T, f * ny, p * nz)
+    for h in 0:f-1, i in 1:p-h
+        LK[h*ny+1:(h+1)*ny, (i-1)*nz+1:i*nz] = VARX[:, (i+h-1)*nz+1:(i+h)*nz]
     end
 
-    # If zeroD, we need to construct future input matrix and regress it out
-    if zeroD
-        # Construct future input matrix Uf
-        Uf = zeros(f * r, j)
-        for i in 1:f
-            Uf[(i-1)*r+1 : i*r, :] = u[:, p+i : p+i+j-1]
-        end
-        Zext = [Z; Uf]
-        VARXext = Y / Zext
-        VARX = VARXext[:, 1:p*m]
-    else
-        VARX = Y / Z
-    end
-
-    LK = zeros(f * l, p * m)
-    LK .= VARX
-
-    # Apply CVA-like weighting
     if weight == 1
-        # CVA: weight by inverse square root of output covariance
-        Yf = Y
-        Wf = Yf * Yf' / j
-        Wf_inv_sqrt = inv(sqrt(Symmetric(Wf)))
-        LK = Wf_inv_sqrt * LK
+        # Recursive weighting of the PBSID toolbox: Lʷ_h = L_h + Σ_{i=1}^h Ξᵢʸ Lʷ_{h-i},
+        # where Ξᵢʸ contains the output columns of Ξᵢ.
+        for h in 1:f-1, i in 1:h
+            Ξy = VARX[:, (i-1)*nz+nu+1:i*nz]
+            LK[h*ny+1:(h+1)*ny, :] .+= Ξy * LK[(h-i)*ny+1:(h-i+1)*ny, :]
+        end
     end
 
-    LKZ = LK * Z
-    s = svd(LKZ)
-    S = s.S
-
-    X = Diagonal(S) * s.Vt
-    return s, X, VARX
+    s = svd(LK * Z)
+    X = Diagonal(s.S) * s.Vt
+    return s, X
 end
 
-function _pbsid_mats(x, u, y, f, p; stable=false, verbose=false)
-    nx = size(x, 1)  # state dimension
-    nu = size(u, 1)  # number of inputs
-    ny = size(y, 1)  # number of outputs
-    N = size(x, 2)  # number of samples in state sequence
+function _pbsid_mats(x, u, y, p; zeroD=false, stable=true, verbose=false)
+    nx, N = size(x)
+    nu = size(u, 1)
+    ny = size(y, 1)
+    # Column c of x corresponds to sample p + c
+    ua = u[:, p+1:p+N]
+    ya = y[:, p+1:p+N]
 
-    # Align u, y with x by removing first p samples
-    # x starts at time p+1, so we need u and y from p+1 onwards
-    u_aligned = u[:, p+1:p+N]
-    y_aligned = y[:, p+1:p+N]
+    # Output equation y = C x + D u + e
+    if zeroD
+        C = ya / x
+        D = zeros(eltype(C), ny, nu)
+    else
+        CD = ya / [x; ua]
+        C = CD[:, 1:nx]
+        D = CD[:, nx+1:end]
+    end
+    e = ya - C * x - D * ua
 
-    # Estimate C and D from output equation: y = C*x + D*u
-    # [C D] = Y * pinv([X; U])
-    XU = [x[:, 1:end-1]; u_aligned[:, 1:end-1]]
-    Y_out = y_aligned[:, 1:end-1]
-
-    CD = Y_out / XU
-    C = CD[:, 1:nx]
-    D = CD[:, nx+1:end]
-
-    # Compute innovation (residual) e = y - C*x - D*u
-    e = y_aligned - C * x - D * u_aligned
-
-    # Estimate A, B, K from state equation: x(k+1) = A*x(k) + B*u(k) + K*e(k)
-    # [A B K] = X(:,2:end) * pinv([X(:,1:end-1); U(:,1:end-1); e(:,1:end-1)])
-    XUe = [x[:, 1:end-1]; u_aligned[:, 1:end-1]; e[:, 1:end-1]]
-    X_next = x[:, 2:end]
-
-    ABK = X_next / XUe
+    # State equation x⁺ = A x + B u + K e
+    xn, xp, up, ep = x[:, 2:end], x[:, 1:end-1], ua[:, 1:end-1], e[:, 1:end-1]
+    ABK = xn / [xp; up; ep]
     A = ABK[:, 1:nx]
     B = ABK[:, nx+1:nx+nu]
     K = ABK[:, nx+nu+1:end]
 
-    # Force A to be stable if requested
-    if stable == 1
-        A = stabilize_eigenvalues_method1(A)
-    elseif stable == 2
-        A = stabilize_eigenvalues_method2(A)
+    if stable && maximum(abs, eigvals(A)) >= 1
+        verbose && @info "Stabilizing the estimated A matrix"
+        A = schur_stab(A)
+        BK = (xn - A * xp) / [up; ep]
+        B = BK[:, 1:nu]
+        K = BK[:, nu+1:end]
     end
 
-    # Recompute Kalman gain K via discrete algebraic Riccati equation (DARE)
-    # For the innovation form, we solve the DARE to get the steady-state K
+    # Joint covariance of the residuals of the state and output equations over the same samples
+    w = xn - A * xp - B * up
+    Ns = size(w, 2)
+    Q = Symmetric(w * w' / Ns)
+    R = Symmetric(ep * ep' / Ns)
+    S = w * ep' / Ns
 
-    # Estimate noise covariances from residuals
-    # Process noise covariance Q and measurement noise covariance R
-    # Innovation covariance S (cross-covariance)
-
-    # Recompute residuals with potentially modified A
-    x_pred = A * x[:, 1:end-1] + B * u_aligned[:, 1:end-1]
-    process_residual = x[:, 2:end] - x_pred
-
-    # Covariance matrices
-    Ns = size(e, 2)
-    R = (e * e') / Ns  # measurement noise covariance
-    Q = (process_residual * process_residual') / (Ns - 1)  # process noise covariance
-    S_cov = (process_residual * e[:, 1:end-1]') / (Ns - 1)  # cross-covariance
-
-    if any(abs.(eigvals(A-K*C)) .> 1.0)
-        verbose && @warn "Estimated predictor is unstable, recomputing K via DARE"
-        R_reg = R + 1e-10 * I
-        K = kalman(Discrete, A, C, Q, R_reg)
+    if maximum(abs, eigvals(A - K * C)) >= 1
+        verbose && @warn "The estimated predictor is unstable, K is recomputed from the Riccati equation"
+        K = MatrixEquations.ared(copy(A'), copy(C'), R, Q, S)[3]'
     end
-
-    return A, B, C, D, K
-end
-
-"""
-    stabilize_eigenvalues_method1(A)
-
-Force matrix A to be stable by reflecting unstable eigenvalues inside unit circle.
-Method 1: Simple eigenvalue reflection.
-"""
-function stabilize_eigenvalues_method1(A)
-    F = eigen(A)
-    λ = F.values
-    V = F.vectors
-
-    # Reflect eigenvalues outside unit circle
-    λ_stable = map(λi -> abs(λi) > 1 ? λi / abs(λi)^2 : λi, λ)
-
-    # Reconstruct A
-    A_stable = real(V * Diagonal(λ_stable) / V)
-    return A_stable
-end
-
-"""
-    stabilize_eigenvalues_method2(A)
-
-Force matrix A to be stable using Schur decomposition.
-Method 2: More numerically stable approach.
-"""
-function stabilize_eigenvalues_method2(A)
-    F = schur(A)
-    T = F.T
-    Z = F.Z
-
-    # Modify diagonal of T (eigenvalues) to be inside unit circle
-    n = size(T, 1)
-    for i in 1:n
-        if abs(T[i, i]) > 1
-            T[i, i] = T[i, i] / abs(T[i, i])^2
-        end
-    end
-
-    # Reconstruct A
-    A_stable = real(Z * T * Z')
-    return A_stable
+    return A, B, C, D, K, Matrix(Q), Matrix(R), S
 end

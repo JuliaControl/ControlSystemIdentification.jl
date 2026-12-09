@@ -24,10 +24,12 @@ The very first experiment below will illustrate the problem when there is no exc
 We start by defining a model of the true system, a function that simulates some data and adds colored output noise, as well as a function that estimates four different models and plots their frequency responses. We will consider four estimation methods
 1. [`arx`](@ref), a prediction-error approach based on a least-squares estimate.
 2. A subspace-based method [`subspaceid`](@ref), known to be biased in the presence of output feedback.
-3. [`pbsid`](@ref), a predictor-based subspace method (PBSIDopt from Chiuso 2007) designed to handle closed-loop data.
+3. [`pbsid`](@ref), a predictor-based subspace method (PBSIDopt, Chiuso 2007) that estimates a one-step VARX predictor and is therefore applicable to closed-loop data.
 4. The prediction-error method (PEM) [`newpem`](@ref)
 
-The ARX, PBSID and PEM methods are theoretically unbiased in the presence of output feedback, see [^Ljung], while the standard subspace-based method is not. (Note: the subspace-based method is used to form the initial guess for the iterative PEM algorithm)
+The ARX, PBSID and PEM methods are consistent in the presence of output feedback, see [^Ljung], provided that the data is sufficiently exciting and that the model structure contains the true system, while the standard subspace-based method is not. (Note: the subspace-based method is used to form the initial guess for the iterative PEM algorithm)
+
+The controller in these experiments feeds back the measured output without delay, so the input at time ``k`` is correlated with the noise at time ``k``. The plant is known to be strictly proper, and all methods are therefore restricted to ``D = 0``: ARX through its input delay, `newpem` by default, and `pbsid` through the keyword `zeroD = true`.
 
 ```@example closedloop
 using ControlSystemsBase, ControlSystemIdentification, Plots
@@ -52,7 +54,7 @@ function estimate_and_plot(d, nx=1; title, focus=:prediction)
 
     sys0 = subspaceid(d, nx; focus)
 
-    sys_pbsid = pbsid(d, nx, weight=1)
+    sys_pbsid = pbsid(d, nx; zeroD=true)
 
     Gh2, _ = ControlSystemIdentification.newpem(d, nx; sys0, focus)
 
@@ -93,12 +95,16 @@ title = "-Lx + 5sin(t)"
 estimate_and_plot(generate_data(u, T=80), title=title*",  T=80")
 ```
 
-In this case, ARX and PEM perform well, PBSID performs somewhere in the middle, while the standard subspace method performs pooly
+In this case, ARX and PEM perform well, while the subspace-based methods do not
 ```@example closedloop
 estimate_and_plot(generate_data(u, T=8000), title=title*",  T=8000")
 ```
 
-More data does not help the poorly perfoming methods.
+More data does not help the subspace-based methods. For the standard subspace method, the reason is the bias caused by the feedback. For PBSID, the reason is insufficient excitation: with ``u = -Ly + r``, the past inputs and outputs are related through ``u + Ly = r``, and the ``p`` delayed samples of the sinusoid ``r`` span only a two-dimensional space. The regressor matrix of the VARX predictor of order ``p`` thus has rank ``p+2`` rather than ``2p``, and the Markov parameters of the predictor are not uniquely determined for ``p > 2``. ARX and PEM with a first-order model require only two independent regressors. With past and future horizons of two, the PBSID estimate is accurate also for this data set, at the expense of a larger truncation error of the predictor
+```@example closedloop
+d = generate_data(u, T=80)
+bodeplot([G, pbsid(d, 1; zeroD=true).sys, pbsid(d, 1; zeroD=true, f=2, p=2).sys], ticks=:default, plotphase=false, lab=["True system" "PBSID, p = 12" "PBSID, p = 2"])
+```
 
 With **a more complex excitation** (random white-spectrum noise), all methods perform well despite a small amount of data
 ```@example closedloop
@@ -121,7 +127,7 @@ In this case, we can try to increase the model order of the PEM, PBSID and subsp
 ```@example closedloop
 estimate_and_plot(generate_data(u, T=8000), 3, title=title*",  T=8000")
 ```
-learning the noise model can sometimes work reasonably well, but requires more data. You may extract the learned noise model using [`noise_model`](@ref).
+learning the noise model can sometimes work reasonably well, but requires more data. PEM and PBSID estimate the plant accurately when the state dimension is sufficient to represent both the plant and the noise model, while ARX with first-order polynomials cannot represent the noise model. You may extract the learned noise model using [`noise_model`](@ref).
 
 
 

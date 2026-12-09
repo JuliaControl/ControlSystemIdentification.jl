@@ -113,4 +113,63 @@ using ControlSystemIdentification: pbsid
         @test all(abs.(eigvals(res.sys.A)) .<= 1.0 + 1e-6)
     end
 
+
+    @testset "Closed loop, delayed feedback, free D" begin
+        # x⁺ = 0.9x + u + 0.4e, y = x + e, u(k) = -0.65y(k-1) + r(k)
+        Random.seed!(1)
+        N = 20000
+        e = 0.6randn(N); r = 0.6randn(N)
+        x = 0.0; yprev = 0.0
+        y = zeros(N); u = zeros(N)
+        for k in 1:N
+            u[k] = -0.65yprev + r[k]
+            y[k] = x + e[k]
+            x = 0.9x + u[k] + 0.4e[k]
+            yprev = y[k]
+        end
+        d = iddata(y', u', 1)
+        for weight in (0, 1)
+            res = pbsid(d, 1; weight)
+            @test res.A[1] ≈ 0.9 atol = 0.02
+            @test dcgain(res.sys)[] ≈ 10 rtol = 0.1
+            @test abs(res.D[]) < 0.05
+            # Innovation-form identities S = KR and Q = KRK'
+            @test res.S ≈ res.K * res.R rtol = 0.1
+            @test res.Q ≈ res.K * res.R * res.K' rtol = 0.2
+            @test isfinite(res.P[])
+        end
+    end
+
+    @testset "Closed loop, instantaneous feedback, zeroD" begin
+        # u(k) = -0.5y(k) + r(k), so u(k) is correlated with e(k)
+        Random.seed!(2)
+        N = 20000
+        e = 0.3randn(N); r = randn(N)
+        x = 0.0
+        y = zeros(N); u = zeros(N)
+        for k in 1:N
+            y[k] = x + e[k]
+            u[k] = -0.5y[k] + r[k]
+            x = 0.9x + u[k] + 0.4e[k]
+        end
+        d = iddata(y', u', 1)
+        res = pbsid(d, 1; zeroD = true)
+        @test res.D[] == 0
+        @test res.A[1] ≈ 0.9 atol = 0.02
+        @test dcgain(res.sys)[] ≈ 10 rtol = 0.1
+    end
+
+    @testset "Rank-deficient regressors" begin
+        Random.seed!(3)
+        N = 2000
+        y = zeros(N); u = zeros(N); x = 0.0
+        e = 0.1randn(N)
+        for k in 1:N
+            y[k] = x + e[k]
+            u[k] = -0.5y[k] + sin(k)
+            x = 0.9x + u[k]
+        end
+        d = iddata(y', u', 1)
+        @test_logs (:warn, r"rank") match_mode = :any pbsid(d, 1; zeroD = true, f = 5)
+    end
 end
