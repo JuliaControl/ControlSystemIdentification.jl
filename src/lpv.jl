@@ -482,10 +482,14 @@ estimate is invariant to invertible linear transformations of the outputs (apart
 from the initial guess and the numerical optimization), and for a single output it
 coincides with the unweighted estimate. `weighting = :ml` requires
 `focus = :prediction` and `metric = abs2`. A `regularizer` is added to the whitened
-criterion of each refit, so its relative weight is defined with respect to the
-whitened prediction errors, and the estimate is then not a maximum-likelihood
-estimate. The refits are counted against neither `iterations` nor
-`time_limit`, which apply to each fit separately.
+criterion of each refit. A fixed point of the reweighting is then a stationary point of
+`N logdet(R(p)) + regularizer(p)`, where `N` is the total number of samples and `R(p)`
+the sample covariance of the prediction errors, i.e., a penalized maximum-likelihood
+(maximum a posteriori) estimate with prior density proportional to
+`exp(-regularizer(p)/2)`. The regularizer is thus weighed against `N logdet(R(p))`
+rather than against the unweighted sum of squared prediction errors. The refits are
+counted against neither `iterations` nor `time_limit`, which apply to each fit
+separately.
 
 # Uncertainty
 With `uncertainty = Val(true)`, `sysp` is an `LPVStateSpace` whose coefficient
