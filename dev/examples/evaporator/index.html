@@ -17,167 +17,30 @@ data = readdlm(path[1:end-3])
 # 	y3: temperature of the outcoming product
 u = data[:, 1:3]&#39;
 y = data[:, 4:6]&#39;
-d = iddata(y, u, 1)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">InputOutput data of length 6305, 3 outputs, 3 inputs, Ts = 1</code></pre><p>The input consists of two heating inputs and one cooling input, while there are 6 outputs from temperature sensors in a cross section of the furnace.</p><p>Before we estimate any model, we inspect the data</p><pre><code class="language-julia hljs">plot(d, layout=6)</code></pre><img src="90ad7def.svg" alt="Example block output"/><p>We split the data in two, and use the first part for estimation and the second for validation. A model of order around 8 is reasonable (the paper uses 6-13). This system requires the option <code>zeroD=false</code> to be able to capture a direct feedthrough, otherwise the fit will always be rather poor.</p><pre><code class="language-julia hljs">dtrain = d[1:3300] # first experiment ends after 3300 seconds
+d = iddata(y, u, 1)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">InputOutput data of length 6305, 3 outputs, 3 inputs, Ts = 1</code></pre><p>Before we estimate any model, we inspect the data</p><pre><code class="language-julia hljs">plot(d, layout=6)</code></pre><img src="c823a454.svg" alt="Example block output"/><p>We split the data in two, and use the first part for estimation and the second for validation. A model of order around 8 is reasonable (the paper uses 6-13). This system requires the option <code>zeroD=false</code> to be able to capture a direct feedthrough: the recorded temperature <span>$y_3$</span> responds to the cooling water flow <span>$u_3$</span> within the same sample, and with <span>$D = 0$</span>, the prediction errors of <span>$y_3$</span> are several times larger.</p><p>The initial estimate for the prediction-error method is obtained with the predictor-based subspace method <a href="../../api/#ControlSystemIdentification.pbsid-Union{Tuple{InputOutputData}, Tuple{F1}, Tuple{InputOutputData, Any}} where F1"><code>pbsid</code></a>. On this data set, the optimization started from the <code>pbsid</code> estimate converges to a lower value of the criterion, and in considerably fewer iterations, than the optimization started from the default initial estimate obtained with <a href="../../ss/#ControlSystemIdentification.subspaceid"><code>subspaceid</code></a>.</p><pre><code class="language-julia hljs">dtrain = d[1:3300] # first experiment ends after 3300 seconds
 dval = d[3301:end]
 
-model,_ = newpem(dtrain, 8, zeroD=false)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">Iter     Function value   Gradient norm
-     0     8.181287e+02     6.236310e+02
- * time: 5.1021575927734375e-5
-    50     7.954012e+02     7.629409e+02
- * time: 1.5651140213012695
-   100     7.840213e+02     1.951719e+02
- * time: 2.9786150455474854
-   150     7.722286e+02     3.453360e+02
- * time: 4.339001893997192
-   200     7.430759e+02     4.585825e+02
- * time: 5.6830549240112305
-   250     7.392708e+02     6.265913e+01
- * time: 7.01964807510376
-   300     7.382933e+02     1.226361e+02
- * time: 8.348694086074829
-   350     7.377204e+02     1.160540e+01
- * time: 9.686880111694336
-   400     7.376086e+02     1.397762e+01
- * time: 11.010306119918823
-   450     7.375642e+02     3.448029e+01
- * time: 12.333446025848389
-   500     7.375384e+02     5.808143e+00
- * time: 13.654874086380005
-   550     7.375344e+02     4.475152e+00
- * time: 15.010637044906616
-   600     7.375336e+02     3.412699e+00
- * time: 16.333725929260254
-   650     7.375307e+02     2.219353e+01
- * time: 17.644033908843994
-   700     7.375247e+02     1.845704e+01
- * time: 18.970957040786743
-   750     7.375160e+02     4.167039e+01
- * time: 20.282769918441772
-   800     7.374954e+02     2.780160e+01
- * time: 21.607419967651367
-   850     7.374889e+02     3.319198e+00
- * time: 22.926883935928345
-   900     7.374850e+02     6.957118e+01
- * time: 24.277581930160522
-   950     7.374826e+02     1.132763e+01
- * time: 25.60302710533142
-  1000     7.374801e+02     2.481025e+01
- * time: 26.906861066818237
-  1050     7.374785e+02     2.122982e+01
- * time: 28.190959930419922
-  1100     7.374775e+02     8.250223e+00
- * time: 29.532161951065063
-  1150     7.374768e+02     4.435996e+00
- * time: 30.834280967712402
-  1200     7.374764e+02     2.290673e+01
- * time: 32.12282705307007
-  1250     7.374759e+02     1.782797e+01
- * time: 33.4042329788208
-  1300     7.374756e+02     4.766379e+00
- * time: 34.722163915634155
-  1350     7.374753e+02     9.017785e+00
- * time: 36.022233963012695
-  1400     7.374751e+02     3.325964e+00
- * time: 37.31747794151306
-  1450     7.374750e+02     9.371893e-01
- * time: 38.615736961364746
-  1500     7.374750e+02     1.587609e+00
- * time: 39.92823004722595
-  1550     7.374750e+02     9.478469e+00
- * time: 41.22519588470459
-  1600     7.374749e+02     2.087375e+01
- * time: 42.51779007911682
-  1650     7.374748e+02     5.545634e+00
- * time: 43.82539105415344
-  1700     7.374748e+02     9.474533e-01
- * time: 45.115439891815186
-  1750     7.374748e+02     6.788011e+00
- * time: 46.426162004470825
-  1800     7.374747e+02     1.057878e+01
- * time: 47.71607494354248
-  1850     7.374747e+02     3.971377e+00
- * time: 49.01189589500427
-  1900     7.374747e+02     3.351012e+00
- * time: 50.29286289215088
-  1950     7.374746e+02     5.070520e+00
- * time: 51.61024808883667
-  2000     7.374746e+02     4.259466e+01
- * time: 52.9174439907074
-  2050     7.374745e+02     7.366578e+00
- * time: 54.20912790298462
-  2100     7.374745e+02     1.021491e+01
- * time: 55.494431018829346
-  2150     7.374745e+02     2.005988e+00
- * time: 56.79939794540405
-  2200     7.374745e+02     1.520460e+00
- * time: 58.09243607521057
-  2250     7.374745e+02     9.991395e+00
- * time: 59.38703799247742
-  2300     7.374745e+02     2.938474e+00
- * time: 60.686229944229126
-  2350     7.374745e+02     2.207929e+00
- * time: 61.98756408691406
-  2400     7.374745e+02     4.494332e+00
- * time: 63.294342041015625
-  2450     7.374745e+02     1.743395e-01
- * time: 64.58441996574402
-  2500     7.374745e+02     8.954097e+00
- * time: 65.88013100624084
-  2550     7.374745e+02     6.196486e+00
- * time: 67.18460893630981
-  2600     7.374745e+02     2.433414e+00
- * time: 68.50981593132019
-  2650     7.374745e+02     8.118334e-01
- * time: 69.80224394798279
-  2700     7.374745e+02     3.919191e-01
- * time: 71.10937595367432
-  2750     7.374745e+02     1.498946e+00
- * time: 72.41009092330933
-  2800     7.374745e+02     6.816772e-02
- * time: 73.72099709510803
-  2850     7.374745e+02     5.918726e-01
- * time: 75.01093792915344
-  2900     7.374745e+02     7.207142e-01
- * time: 76.30561900138855
-  2950     7.374745e+02     1.638587e+00
- * time: 77.59190607070923
-  3000     7.374745e+02     2.058091e+00
- * time: 78.89504790306091
-  3050     7.374745e+02     2.372728e+00
- * time: 80.20496702194214
-  3100     7.374745e+02     1.020234e+00
- * time: 81.49636697769165
-  3150     7.374745e+02     8.115147e+00
- * time: 82.79525899887085
-  3200     7.374745e+02     3.853627e+00
- * time: 84.10362696647644
-  3250     7.374745e+02     7.311241e+00
- * time: 85.39232897758484
-  3300     7.374745e+02     9.858860e-01
- * time: 86.6752700805664
-  3350     7.374745e+02     1.651803e+01
- * time: 87.98645901679993
-  3400     7.374744e+02     3.620253e+00
- * time: 89.28179693222046
-  3450     7.374744e+02     2.807043e+01
- * time: 90.62516188621521
-  3500     7.374744e+02     1.226235e+01
- * time: 91.93172597885132
-  3550     7.374744e+02     4.143582e+00
- * time: 93.22407698631287
-  3600     7.374744e+02     1.272794e-01
- * time: 94.51276397705078
-  3650     7.374744e+02     1.753736e+00
- * time: 95.8176429271698
-  3700     7.374744e+02     4.134394e+00
- * time: 97.10278701782227
-  3750     7.374744e+02     1.526746e+00
- * time: 98.3830668926239
-  3800     7.374744e+02     2.374743e+00
- * time: 99.6755599975586</code></pre><pre><code class="language-julia hljs">predplot(model, dval, h=1, layout=d.ny)
-predplot!(model, dval, h=5, ploty=false)</code></pre><img src="7aa09f5c.svg" alt="Example block output"/><p>The figures above show the result of predicting <span>$h={1, 5}$</span> steps into the future.</p><p>We can visualize the estimated model in the frequency domain as well. </p><pre><code class="language-julia hljs">w = exp10.(LinRange(-2, log10(pi/d.Ts), 200))
-sigmaplot(model.sys, w, lab=&quot;PEM&quot;, plotphase=false)</code></pre><img src="372db89a.svg" alt="Example block output"/><p>Let&#39;s compare prediction performance to the paper</p><pre><code class="language-julia hljs">ys = predict(model, dval, h=5)
+sys0 = pbsid(dtrain, 8, zeroD=false)
+model,_ = newpem(dtrain, 8; zeroD=false, sys0)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">Iter     Function value   Gradient norm
+     0     7.428662e+02     4.134681e+02
+ * time: 5.602836608886719e-5
+    50     7.335833e+02     5.083258e+01
+ * time: 1.576301097869873
+   100     7.322458e+02     7.938255e+00
+ * time: 2.902406930923462
+   150     7.307855e+02     5.498147e+01
+ * time: 4.203126907348633
+   200     7.297853e+02     3.400039e+01
+ * time: 5.49846887588501
+   250     7.295921e+02     4.892565e+00
+ * time: 6.79653787612915
+   300     7.295717e+02     2.930376e-01
+ * time: 8.085548877716064
+   350     7.295717e+02     3.298673e-03
+ * time: 9.373548030853271</code></pre><pre><code class="language-julia hljs">predplot(model, dval, h=1, layout=d.ny)
+predplot!(model, dval, h=5, ploty=false)</code></pre><img src="b3ea8b9e.svg" alt="Example block output"/><p>The figures above show the result of predicting <span>$h={1, 5}$</span> steps into the future.</p><p>We can visualize the estimated model in the frequency domain as well. </p><pre><code class="language-julia hljs">w = exp10.(LinRange(-2, log10(pi/d.Ts), 200))
+sigmaplot(model.sys, w, lab=&quot;PEM&quot;, plotphase=false)</code></pre><img src="8aaa20a9.svg" alt="Example block output"/><p>Let&#39;s compare prediction performance to the paper</p><pre><code class="language-julia hljs">ys = predict(model, dval, h=5)
 ControlSystemIdentification.mse(dval.y-ys)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">3×1 Matrix{Float64}:
- 0.07031714079507866
- 0.16015240350891716
- 0.020895424089250447</code></pre><p>The authors got the following errors: [0.24, 0.39, 0.14]</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../glass_furnace/">« Glass furnace</a><a class="docs-footer-nextpage" href="../hair_dryer/">Hair dryer »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Wednesday 9 December 2026 11:36">Wednesday 9 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+ 0.05761868805794139
+ 0.15635501729073725
+ 0.01926955690957259</code></pre><p>The authors got the following errors: [0.24, 0.39, 0.14]</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../glass_furnace/">« Glass furnace</a><a class="docs-footer-nextpage" href="../hair_dryer/">Hair dryer »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Thursday 10 December 2026 06:36">Thursday 10 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
