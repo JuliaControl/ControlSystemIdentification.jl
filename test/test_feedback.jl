@@ -1,4 +1,4 @@
-using ControlSystemIdentification, Test, Random, Statistics
+using ControlSystemIdentification, Test, Random, Statistics, LinearAlgebra
 
 # First-order plant x⁺ = 0.9x + u, y = x + v, with the input
 # u(t) = -L y(t - delay) + r(t), and colored reference or input r.
@@ -95,4 +95,56 @@ end
     res = feedback_test(simulate_mimo(0.0))
     @test res.p > 1e-3
     @test all(>(1e-3), res.p_channels)
+end
+
+@testset "Independent computation of the statistics" begin
+    # Rectangular MIMO case with nu = 2, ny = 3, n = 2; the statistics are computed
+    # with explicit loops, normal equations and determinants.
+    Random.seed!(2)
+    N, nu, ny, n = 400, 2, 3, 2
+    u = randn(nu, N)
+    y = randn(ny, N) .+ 0.3 .* [u[1:1, :]; u[2:2, :]; u[1:1, :]]
+    res = feedback_test(iddata(y, u, 1), n)
+    zs(x) = (x .- mean(x, dims = 2)) ./ std(x, dims = 2, corrected = false)
+    us, ys = zs(u), zs(y)
+    rows0 = [[1.0; [us[i, k-l] for l in 1:n for i in 1:nu]] for k in n+1:N]
+    rows1 = [[r; [ys[i, k-l] for l in 0:n for i in 1:ny]] for (r, k) in zip(rows0, n+1:N)]
+    X0 = reduce(vcat, permutedims.(rows0))
+    X1 = reduce(vcat, permutedims.(rows1))
+    U = us[:, n+1:N]'
+    res0 = U - X0 * ((X0'X0) \ (X0'U))
+    res1 = U - X1 * ((X1'X1) \ (X1'U))
+    q = size(X1, 2) - size(X0, 2)
+    dofE = size(X1, 1) - size(X1, 2)
+    Fs = [((sum(abs2, res0[:, i]) - sum(abs2, res1[:, i])) / q) / (sum(abs2, res1[:, i]) / dofE) for i in 1:nu]
+    stat = -(dofE - (nu - q + 1) / 2) * log(det(res1'res1) / det(res0'res0))
+    @test res.F_channels ≈ Fs rtol = 1e-8
+    @test res.statistic ≈ stat rtol = 1e-8
+    @test res.dof == nu * q
+end
+
+@testset "Robustness" begin
+    Random.seed!(3)
+    d = simulate_feedback(L = 0.0, N = 2000)
+    p = feedback_test(d).p
+    # Invariance to offsets, scaling and precision
+    @test feedback_test(iddata(d.y .+ 1e10, d.u .- 1e10, 1)).p ≈ p rtol = 1e-6
+    @test feedback_test(iddata(1e-6 .* d.y, 1e6 .* d.u, 1)).p ≈ p rtol = 1e-6
+    @test feedback_test(iddata(Float32.(d.y), Float32.(d.u), 1)).p ≈ p rtol = 1e-2
+    @inferred feedback_test(d)
+
+    # Constant channels and linearly dependent input channels
+    @test_throws ArgumentError feedback_test(iddata(randn(1, 500), ones(1, 500), 1))
+    @test_throws ArgumentError feedback_test(iddata(ones(1, 500), randn(1, 500), 1))
+    u = randn(1, 500)
+    @test_throws ArgumentError feedback_test(iddata(randn(1, 500), [u; u], 1))
+
+    # Rank-deficient square design: two identical outputs, n = 1, seven samples
+    y = randn(1, 7)
+    res = try
+        feedback_test(iddata([y; y], randn(1, 7), 1), 1)
+    catch e
+        e
+    end
+    @test res isa NamedTuple || res isa ArgumentError
 end
