@@ -119,6 +119,11 @@ end
         include("test_ar.jl")
     end
 
+    @testset "feedback_test" begin
+        @info "Testing feedback_test"
+        include("test_feedback.jl")
+    end
+
     @testset "arxar" begin
         @info "Testing arxar"
         include("test_arxar.jl")
