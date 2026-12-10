@@ -226,8 +226,56 @@ bodeplot!(p, sys_susp(0.9), w; plotphase = false, lab = "LPV   λ=0.9", ls = :da
 p
 ```
 
-The resonance peak collapses by more than 15 dB between ``\lambda=0.1`` and
+The resonance peak decreases by about 10 dB between ``\lambda=0.1`` and
 ``\lambda=0.9``, and the LPV fit tracks it at both endpoints.
+
+### Uncertainty of the frozen frequency responses
+
+With `uncertainty = Val(true)`, [`lpv_pem`](@ref) additionally returns a model
+`sysp` whose coefficients are `Particles` from
+[MonteCarloMeasurements.jl](https://github.com/baggepinnen/MonteCarloMeasurements.jl),
+drawn from the asymptotic distribution of the estimate. Each particle is one
+LPV model, so the frozen models `sysp(λ)` represent the uncertainty of the
+estimated dynamics at the operating point `λ`.
+
+```@example lpv2
+using MonteCarloMeasurements: pquantile
+res3 = lpv_pem(d, λ, 2; basis = basis_susp,
+               K0 = 1e-6 .* ones(2, 1),
+               show_trace = false, iterations = 300,
+               uncertainty = Val(true))
+sysp = res3.sysp
+sysp(0.1).A
+```
+
+The magnitude of the frequency response of a frozen model is computed with `bodev`,
+which returns one `Particles` value per frequency, and the 2.5 % and 97.5 %
+quantiles over the particles form a 95 % interval.
+
+```@example lpv2
+wu = exp10.(range(0, 2; length = 200))
+p = plot(xscale = :log10, yscale = :log10, xlabel = "Frequency [rad/s]", ylabel = "Magnitude", legend = :bottomleft)
+for (l, c) in ((0.1, 1), (0.9, 2))
+    mag = bodev(sysp(l), wu)[1]
+    lo = pquantile.(mag, 0.025)
+    hi = pquantile.(mag, 0.975)
+    plot!(p, wu, lo; fillrange = hi, fillalpha = 0.3, lw = 0, c, lab = "95 % interval λ=$l")
+    plot!(p, wu, vec(abs.(freqresp(res3.sys(l), wu))); c, lab = "LPV λ=$l")
+    plot!(p, wu, vec(abs.(freqresp(truth(l), wu))); c = :black, ls = :dash, lab = l == 0.1 ? "truth" : "")
+end
+p
+```
+
+The interval accounts for the noise in the data only. The scheduling variable of
+this experiment varies slowly, in which case the parameters are poorly determined
+along some directions and intervals computed from the particles tend to be wider
+than the spread of the estimate, see the section "Uncertainty" of the docstring of
+[`lpv_pem`](@ref). A model structure that
+does not contain the system that generated the data causes errors that the
+interval does not include: here, the discretization of a system that is affine in
+``\lambda`` in continuous time is not exactly affine in ``\lambda``. For data with
+several outputs, `weighting = :ml` weights the outputs according to the estimated
+covariance of the prediction errors, see the docstring of [`lpv_pem`](@ref).
 
 ## Notes
 

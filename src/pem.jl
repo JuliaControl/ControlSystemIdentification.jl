@@ -121,7 +121,7 @@ With multiple outputs, the default criterion ``\\sum_t ε_t^T ε_t`` weights all
 ```
 which is the negative log-likelihood of Gaussian innovations with unknown covariance after minimization over the covariance. The minimizer is computed by iterative reweighting: after the unweighted fit, the model is refitted repeatedly, starting from the previous estimate, with the prediction errors whitened by the sample covariance ``\\hat Λ_k = L_k L_k^T`` of the previous fit, i.e., by minimizing ``\\sum_t \\|L_k^{-1} ε_t\\|^2``. Without a regularizer, a refit that does not increase its weighted criterion does not increase ``\\log\\det \\hat Λ``, and a fixed point is a stationary point of the likelihood (not necessarily a minimum). Without a regularizer, the estimate is invariant to invertible linear transformations of the outputs (apart from the initial guess and the numerical optimization), and for a single output, the weight is a scalar and the estimate coincides with the unweighted one. The whitening requires a positive-definite sample covariance of the prediction errors.
 
-`weighting = :ml` requires `focus = :prediction`, `h = 1` and `metric = abs2`. A `regularizer` is added to the whitened criterion of each refit, so its relative weight is defined with respect to the whitened prediction errors, and the estimate is then not a maximum-likelihood estimate. The refits are counted against neither `iterations` nor `time_limit`, which apply to each fit separately; `res` is the result of the last fit. The reweighting terminates with a warning if a refit does not converge or if the covariances have not converged after `max_reweights` refits.
+`weighting = :ml` requires `focus = :prediction`, `h = 1` and `metric = abs2`. A `regularizer` is added to the whitened criterion of each refit. A fixed point of the reweighting is then a stationary point of ``N \\log\\det \\hat Λ(p) + r(p)``, where ``r`` denotes the regularizer and ``N`` the total number of samples, i.e., a penalized maximum-likelihood (maximum a posteriori) estimate with prior density proportional to ``\\exp(-r(p)/2)``. The regularizer is thus weighed against ``N \\log\\det \\hat Λ(p)`` rather than against the unweighted sum of squared prediction errors. The refits are counted against neither `iterations` nor `time_limit`, which apply to each fit separately; `res` is the result of the last fit. The reweighting terminates with a warning if a refit does not converge or if the covariances have not converged after `max_reweights` refits.
 
 # Uncertainty
 With `uncertainty = Val(true)`, the returned named tuple has the additional field `sysp`, a `PredictionStateSpace` whose matrices `A, B, C, D, K, Q, S` have `MonteCarloMeasurements.Particles` entries. `sysp.R` is the sample covariance ``Λ`` of the prediction errors at the optimum, equal to `sys.R` unless the estimate was stabilized, and `S = K*R`, `Q = S*K'` for each particle. The particles are drawn from the asymptotic normal distribution of the prediction-error estimate,
@@ -343,26 +343,8 @@ function newpem(
         res = Optim.optimize(pred ? (p -> predloss(p, nothing)) : simloss, p0, optimizer, options; autodiff)
         p_opt = res.minimizer
         if ml
-            # Iterative reweighting: each refit minimizes the prediction errors whitened by the sample covariance of the errors of the previous fit. A fixed point is a stationary point of log det of the sample covariance, i.e., of the Gaussian likelihood with unknown innovation covariance.
-            S = innovation_covariance(first(prederrors(p_opt)))
-            reweight_converged = false
-            for _ in 1:max_reweights
-                Lw = cholesky(Hermitian(S)).L
-                res = Optim.optimize(let Lw = Lw; p -> predloss(p, Lw) end, p_opt, optimizer, options; autodiff)
-                p_opt = res.minimizer
-                if !Optim.converged(res)
-                    @warn("A refit of weighting = :ml did not converge, the reweighting is terminated.")
-                    break
-                end
-                Snew = innovation_covariance(first(prederrors(p_opt)))
-                change = maximum(λ -> abs(log(λ)), eigvals(Hermitian(Snew), Hermitian(S)))
-                S = Snew
-                if change <= reweight_rtol
-                    reweight_converged = true
-                    break
-                end
-            end
-            reweight_converged || @warn("The iterative reweighting of weighting = :ml did not converge in max_reweights = $max_reweights refits.")
+            # A fixed point of the reweighting is a stationary point of log det of the sample covariance, i.e., of the Gaussian likelihood with unknown innovation covariance.
+            p_opt, res, Lw = ml_reweight((p, Lw) -> Optim.optimize(p -> predloss(p, Lw), p, optimizer, options; autodiff), p -> first(prederrors(p)), p_opt, res, max_reweights, reweight_rtol)
         end
         sys_opt::StateSpace{Discrete{T}, T}, K_opt::Matrix{T}, x0_opt, nlp = vec2modal(p_opt, ny, nu, nx, sys0.timeevol, zeroD, pred, D0, K, nnl)
     catch err
@@ -442,6 +424,18 @@ The prediction errors do not change along the infinitesimal similarity transform
 `covfactor` satisfies `Σ = covfactor*covfactor'`, so `p .+ covfactor*randn(size(covfactor, 2))` is a sample from the asymptotic distribution. `errfun(p)` returns the prediction errors as a vector with the output index varying fastest. The Jacobian is computed with ForwardDiff, or with central finite differences if `autodiff isa AutoFiniteDiff`.
 """
 function pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl, autodiff = AutoForwardDiff(), Lw = nothing)
+    np = length(p)
+    ix = (np - nnl - nx + 1):(np - nnl) # initial state
+    Zs = tridiagonal_similarity_directions(p, ny, nu, nx, zeroD, nnl)
+    sandwich_parameter_covariance(errfun, p, ny, Zs, ix, autodiff, Lw)
+end
+
+"""
+    Σ, covfactor, Λ = sandwich_parameter_covariance(errfun, p, ny, Zs, ix, autodiff = AutoForwardDiff(), Lw = nothing)
+
+Asymptotic sandwich covariance of the parameter vector `p` that minimizes the weighted criterion ``\\sum_t ε_t^T W ε_t`` of the one-step prediction errors `errfun(p)`, see `ControlSystemIdentification.pem_parameter_covariance` for the definitions. The columns of `Zs` span the directions in the parameter space along which the prediction errors do not change, and `ix` are the indices of the nuisance parameters (the initial states), which are retained in the reduced information matrix but not sampled; the rows and columns of `Σ` that belong to `ix` are zero.
+"""
+function sandwich_parameter_covariance(errfun, p, ny, Zs, ix, autodiff = AutoForwardDiff(), Lw = nothing)
     E = reshape(errfun(p), ny, :)
     Λ = innovation_covariance(E)
     J = prediction_error_jacobian(errfun, p, autodiff)
@@ -450,20 +444,21 @@ function pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl, autodiff = 
     Lt = cholesky(Hermitian(M)).U # ψ_t W Λ W ψ_t' = (Lt Lw⁻¹ ψ_t')' (Lt Lw⁻¹ ψ_t')
     Jg = reshape(Lt * reshape(Jw, ny, :), size(J))
     np = length(p)
-    ix = (np - nnl - nx + 1):(np - nnl) # initial state
+    nix = length(ix)
     iθ = setdiff(1:np, ix)
-    Zs = tridiagonal_similarity_directions(p, ny, nu, nx, zeroD, nnl)
     Vθ = nullspace(Zs[iθ, :]')
     k = size(Vθ, 2)
-    U = zeros(eltype(J), np, k + nx)
+    U = zeros(eltype(J), np, k + nix)
     U[iθ, 1:k] .= Vθ
-    U[ix, k+1:end] .= I(nx)
+    U[ix, k+1:end] .= I(nix)
     JU = Jw * U
     JgU = Jg * U
     Hr = Symmetric(JU' * JU)
     sc = sqrt.(diag(Hr))
     Hn = Symmetric(Hr ./ (sc * sc'))
-    if !(all(>(0), sc) && eigmin(Hn) > 1e-10)
+    # The rank is determined from the singular values of the column-scaled Jacobian rather than from the eigenvalues of Hn, whose computation squares the condition number and, in low precision, does not reveal an exactly rank-deficient Jacobian.
+    σJ = all(>(0), sc) ? svdvals(JU ./ sc') : zeros(eltype(sc), 1)
+    if !(σJ[end] > max(1e-5, maximum(size(JU)) * eps(eltype(σJ)) * σJ[1]))
         error("The information matrix of the prediction-error estimate is numerically singular after the removal of the similarity directions; the parameters are not locally identifiable and the asymptotic covariance is not defined.")
     end
     # Σr = Hr⁻¹ Gr Hr⁻¹ = F F' with F = Hr⁻¹ R0', where JgU = Q0 R0. The factor of the θ-block is obtained from the QR decomposition F[1:k, :]' = QR, F F' = R'R, which avoids the loss of positive definiteness in a Cholesky factorization of the explicitly formed product when Hr is ill-conditioned.
@@ -472,6 +467,35 @@ function pem_parameter_covariance(errfun, p, ny, nu, nx, zeroD, nnl, autodiff = 
     R = qr(F[1:k, :]').R
     covfactor = U[:, 1:k] * R'
     covfactor * covfactor', covfactor, Λ
+end
+
+"""
+    p, res, Lw = ml_reweight(fit, errors, p, res, max_reweights, reweight_rtol)
+
+Iterative reweighting for the Gaussian maximum-likelihood criterion ``\\log\\det \\hat Λ(θ)``. Starting from the parameters `p` of an unweighted fit with result `res`, the model is refitted with `fit(p, Lw)`, which minimizes the prediction errors whitened by the lower Cholesky factor `Lw` of the sample covariance of the errors `errors(p)` (a matrix with one column per time step) of the previous fit, until the generalized eigenvalues ``λ_i`` of consecutive covariances satisfy ``\\max_i |\\log λ_i| ≤`` `reweight_rtol` or `max_reweights` refits have been performed. Returns the final parameters, the result of the last fit and the whitening factor that the last fit used.
+"""
+function ml_reweight(fit, errors, p, res, max_reweights, reweight_rtol)
+    S = innovation_covariance(errors(p))
+    Lw = nothing
+    reweight_converged = false
+    for _ in 1:max_reweights
+        Lw = cholesky(Hermitian(S)).L
+        res = fit(p, Lw)
+        p = res.minimizer
+        if !Optim.converged(res)
+            @warn("A refit of weighting = :ml did not converge, the reweighting is terminated.")
+            break
+        end
+        Snew = innovation_covariance(errors(p))
+        change = maximum(λ -> abs(log(λ)), eigvals(Hermitian(Snew), Hermitian(S)))
+        S = Snew
+        if change <= reweight_rtol
+            reweight_converged = true
+            break
+        end
+    end
+    reweight_converged || @warn("The iterative reweighting of weighting = :ml did not converge in max_reweights = $max_reweights refits.")
+    p, res, Lw
 end
 
 "Sample covariance `E*E'/N` of the prediction errors `E` (one column per time step), without centering."
