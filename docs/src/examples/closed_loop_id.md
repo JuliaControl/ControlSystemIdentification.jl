@@ -166,30 +166,15 @@ crosscorplot(generate_data(u, T=500), -5:10, m=:circle)
 The correlation for negative lags is significant although the data is collected in open loop. The cross-correlation for negative lags is thus a reliable indication of feedback only if the input is white.
 
 ### A test for feedback based on prediction of the input
-A test that is not affected by the color of the input asks whether the output contains information about the input that is not contained in the past of the input itself (a Granger-causality test). In open loop, the input is generated independently of the noise acting on the output, and the past and present outputs do not improve a prediction of ``u(t)`` from ``u(t-1), …, u(t-n)``. Under feedback, the input depends on the output. The test compares the residual sums of squares of two linear regressions of ``u(t)``: one on ``u(t-1), …, u(t-n)`` only, and one on ``u(t-1), …, u(t-n)`` and ``y(t), y(t-1), …, y(t-n)``, using an ``F``-test. The current output ``y(t)`` is included to detect feedback without delay, which assumes that the plant has no direct feedthrough; if the plant has a direct feedthrough, ``y(t)`` must be excluded. The order ``n`` must be large enough for the past input to describe the dynamics of the input itself; otherwise, the past outputs, which depend on the past inputs, improve the prediction of the input also in open loop. The result should therefore not change when ``n`` is increased. Both regressions include an intercept, and the degrees of freedom of the test are computed from the ranks of the regressor matrices.
+A test that is not affected by the color of the input asks whether the output contains information about the input that is not contained in the past of the input itself (a Granger-causality test). In open loop, the input is generated independently of the noise acting on the output, and the past and present outputs do not improve a prediction of ``u(t)`` from ``u(t-1), …, u(t-n)``. Under feedback, the input depends on the output. The function [`feedback_test`](@ref) compares a linear regression of ``u(t)`` on ``u(t-1), …, u(t-n)`` with a regression on ``u(t-1), …, u(t-n)`` and ``y(t), y(t-1), …, y(t-n)``, and returns the p-value of the test; a small p-value indicates feedback. The current output ``y(t)`` is included to detect feedback without delay, which assumes that the plant has no direct feedthrough; for a plant with a direct feedthrough, `zeroD = false` excludes ``y(t)``. The order ``n`` must be large enough for the past input to describe the dynamics of the input itself, see the docstring of [`feedback_test`](@ref).
 ```@example closedloop
-using Distributions, LinearAlgebra
-
-function feedback_test(d, n = 10)
-    u, y = vec(input(d)), vec(output(d))
-    # Regressor matrix with columns u(t-1), …, u(t-n), y(t), y(t-1), …, y(t-n)
-    ut, Φ = ControlSystemIdentification.getARXregressor(u, y, n, n + 1; inputdelay = 0)
-    Φ = [ones(length(ut)) Φ]  # Intercept
-    Φ0 = Φ[:, 1:n+1]          # Regression on the past of the input only
-    rss(Φ) = sum(abs2, ut - Φ * (Φ \ ut))
-    rss0, rss1 = rss(Φ0), rss(Φ)
-    q, dof = rank(Φ) - rank(Φ0), length(ut) - rank(Φ)
-    F = ((rss0 - rss1) / q) / (rss1 / dof)
-    (; F, p = ccdf(FDist(q, dof), F)) # A small p-value indicates feedback
-end
-
 L = 0.5
 T = 20000
 r = lsim(tf(1, [1, -0.95], 1), randn(1, T)).y
 (
-    feedback_white_reference = feedback_test(generate_data((x, t) -> -L * x .+ randn(), T = T)),
-    open_loop_colored_input  = feedback_test(generate_data((x, t) -> r[:, t], T = T)),
-    feedback_colored_reference = feedback_test(generate_data((x, t) -> -L * x .+ r[:, t], T = T)),
+    feedback_white_reference   = feedback_test(generate_data((x, t) -> -L * x .+ randn(), T = T)).p,
+    open_loop_colored_input    = feedback_test(generate_data((x, t) -> r[:, t], T = T)).p,
+    feedback_colored_reference = feedback_test(generate_data((x, t) -> -L * x .+ r[:, t], T = T)).p,
 )
 ```
 At a significance level of 1 %, the test indicates feedback for both closed-loop data sets, but not for the open-loop data set with the colored input, for which the cross-correlation above indicates feedback.

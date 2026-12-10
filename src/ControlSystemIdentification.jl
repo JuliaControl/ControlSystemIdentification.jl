@@ -18,6 +18,7 @@ using ADTypes,
     StatsBase,
     TotalLeastSquares
 import DSP
+using Distributions: FDist, Chisq, ccdf
 using DSP: filt, filtfilt, Highpass, Lowpass, Bandpass, Bandstop, Butterworth, digitalfilter, FilterType, FilterCoefficients, hamming, hanning, gaussian, xcorr, resample
 import StatsBase: predict
 import MatrixEquations
@@ -76,6 +77,8 @@ export kautz, laguerre, laguerre_oo, laguerre_id, adhocbasis, sum_basis, basis_r
 
 export autocorplot, crosscorplot, modelfit, residualplot
 
+export feedback_test
+
 export find_delay, DelaySweep
 
 export prbs, chirp, multisine, step_signal
@@ -95,6 +98,7 @@ include("basis_functions.jl")
 include("lpv.jl")
 include("plotting.jl")
 include("input_signals.jl")
+include("feedback.jl")
 
 """
     predict(sys, d::AbstractIdData, args...)
