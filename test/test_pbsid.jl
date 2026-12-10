@@ -63,7 +63,7 @@ using ControlSystemIdentification: pbsid
         @test total_vaf > 0.99
     end
 
-    @testset "weight=0 vs weight=1" begin
+    @testset "recursive_weight" begin
         Random.seed!(456)
 
         nx = 2
@@ -77,8 +77,8 @@ using ControlSystemIdentification: pbsid
 
         d = iddata(yn, u, 1)
 
-        res0 = pbsid(d, nx; f=10, p=10, weight=0, verbose=false)
-        res1 = pbsid(d, nx; f=10, p=10, weight=1, verbose=false)
+        res0 = pbsid(d, nx; f=10, p=10, recursive_weight=false, verbose=false)
+        res1 = pbsid(d, nx; f=10, p=10, recursive_weight=true, verbose=false)
 
         # Both should give good prediction
         yp0 = predict(res0, d)
@@ -128,8 +128,8 @@ using ControlSystemIdentification: pbsid
             yprev = y[k]
         end
         d = iddata(y', u', 1)
-        for weight in (0, 1)
-            res = pbsid(d, 1; weight)
+        for recursive_weight in (false, true)
+            res = pbsid(d, 1; recursive_weight)
             @test res.A[1] ≈ 0.9 atol = 0.02
             @test dcgain(res.sys)[] ≈ 10 rtol = 0.1
             @test abs(res.D[]) < 0.05
