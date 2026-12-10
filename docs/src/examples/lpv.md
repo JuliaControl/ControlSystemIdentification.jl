@@ -239,7 +239,7 @@ LPV model, so the frozen models `sysp(λ)` represent the uncertainty of the
 estimated dynamics at the operating point `λ`.
 
 ```@example lpv2
-using MonteCarloMeasurements: vecindex, nparticles
+using MonteCarloMeasurements: pquantile
 res3 = lpv_pem(d, λ, 2; basis = basis_susp,
                K0 = 1e-6 .* ones(2, 1),
                show_trace = false, iterations = 300,
@@ -248,24 +248,17 @@ sysp = res3.sysp
 sysp(0.1).A
 ```
 
-The frequency response of each particle is computed from the frozen matrices of
-that particle, and the 2.5 % and 97.5 % quantiles of the magnitude over the
-particles form a 95 % interval.
+The magnitude of the frequency response of a frozen model is computed with `bodev`,
+which returns one `Particles` value per frequency, and the 2.5 % and 97.5 %
+quantiles over the particles form a 95 % interval.
 
 ```@example lpv2
-function magnitude_particles(G, w)
-    reduce(hcat, map(1:nparticles(G.A[1])) do i
-        Gi = ss(vecindex.(G.A, i), vecindex.(G.B, i), vecindex.(G.C, i), vecindex.(G.D, i), G.Ts)
-        vec(abs.(freqresp(Gi, w)))
-    end)
-end
-
 wu = exp10.(range(0, 2; length = 200))
 p = plot(xscale = :log10, yscale = :log10, xlabel = "Frequency [rad/s]", ylabel = "Magnitude", legend = :bottomleft)
 for (l, c) in ((0.1, 1), (0.9, 2))
-    M = magnitude_particles(sysp(l), wu)
-    lo = [quantile(r, 0.025) for r in eachrow(M)]
-    hi = [quantile(r, 0.975) for r in eachrow(M)]
+    mag = bodev(sysp(l), wu)[1]
+    lo = pquantile.(mag, 0.025)
+    hi = pquantile.(mag, 0.975)
     plot!(p, wu, lo; fillrange = hi, fillalpha = 0.3, lw = 0, c, lab = "95 % interval λ=$l")
     plot!(p, wu, vec(abs.(freqresp(res3.sys(l), wu))); c, lab = "LPV λ=$l")
     plot!(p, wu, vec(abs.(freqresp(truth(l), wu))); c = :black, ls = :dash, lab = l == 0.1 ? "truth" : "")
