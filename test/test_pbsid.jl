@@ -89,6 +89,8 @@ using ControlSystemIdentification: pbsid
 
         @test vaf0 > 0.99
         @test vaf1 > 0.99
+        # The weighting changes the decomposed matrix and therefore its singular values
+        @test !(res0.s.S ≈ res1.s.S)
     end
 
     @testset "automatic order selection" begin
