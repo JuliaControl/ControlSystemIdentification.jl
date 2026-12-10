@@ -21,12 +21,15 @@ y_{k+1} &= (a + bL)y_k + b r_k
 ```
 The very first experiment below will illustrate the problem when there is no excitation through $r$.
 
-We start by defining a model of the true system, a function that simulates some data and adds colored output noise, as well as a function that estimates three different models and plots their frequency responses. We will consider three estimation methods
+We start by defining a model of the true system, a function that simulates some data and adds colored output noise, as well as a function that estimates four different models and plots their frequency responses. We will consider four estimation methods
 1. [`arx`](@ref), a prediction-error approach based on a least-squares estimate.
 2. A subspace-based method [`subspaceid`](@ref), known to be biased in the presence of output feedback.
-3. The prediction-error method (PEM) [`newpem`](@ref)
+3. [`pbsid`](@ref), a predictor-based subspace method (PBSIDopt, Chiuso 2007) that estimates a one-step VARX predictor and is therefore applicable to closed-loop data.
+4. The prediction-error method (PEM) [`newpem`](@ref)
 
-The ARX and PEM methods are theoretically unbiased in the presence of output feedback, see [^Ljung], while the subspace-based method is not. (Note: the subspace-based method is used to form the initial guess for the iterative PEM algorithm)
+The ARX, PBSID and PEM methods are consistent in the presence of output feedback, see [^Ljung], provided that the data is sufficiently exciting and that the model structure contains the true system, while the standard subspace-based method is not. (Note: the subspace-based method is used to form the initial guess for the iterative PEM algorithm)
+
+The controller in these experiments feeds back the measured output without delay, so the input at time ``k`` is correlated with the noise at time ``k``. The plant is known to be strictly proper, and all methods are therefore restricted to ``D = 0``: ARX through its input delay, `newpem` by default, and `pbsid` through the keyword `zeroD = true`.
 
 ```@example closedloop
 using ControlSystemsBase, ControlSystemIdentification, Plots, MonteCarloMeasurements, Random
@@ -53,18 +56,20 @@ function estimate_and_plot(d, nx=1; title, focus=:prediction, uncertainty=true)
 
     sys0, sys0p = subspaceid(d, nx; focus, uncertainty=Val(true), nboot=100)
 
+    sys_pbsid = pbsid(d, nx; zeroD=true)
+
     res = ControlSystemIdentification.newpem(d, nx; sys0, focus, show_trace=false, uncertainty=Val(uncertainty), nparticles=100)
 
     figb = bodeplot(
-        [G, Gh1, sys0.sys, res.sys], w;
+        [G, Gh1, sys0.sys, sys_pbsid.sys, res.sys], w;
         ticks = :default,
         title,
-        lab = ["True system" "ARX" "Subspace" "PEM"],
+        lab = ["True system" "ARX" "Subspace" "PBSID" "PEM"],
         plotphase = false,
     )
     if uncertainty
         # The pivoting in freqresp compares numbers, and balancing is not defined for Particles
-        for (i, sysp) in ((3, sys0p), (4, res.sysp))
+        for (i, sysp) in ((3, sys0p), (5, res.sysp))
             magp = vec(@unsafe bodev(sysp, w; balance=false)[1])
             plot!(figb, w, magp; c=i, lab="")
         end
@@ -101,14 +106,14 @@ title = "-Lx + 5sin(t)"
 estimate_and_plot(generate_data(u, T=80), title=title*",  T=80")
 ```
 
-In this case, all but the subspace-based method performs quite well
+In this case, ARX, PBSID and PEM perform well, while the standard subspace method does not
 ```@example closedloop
 estimate_and_plot(generate_data(u, T=8000), title=title*",  T=8000")
 ```
 
-More data does not help the subspace method.
+More data does not help the standard subspace method, whose estimate is biased by the feedback. A single sinusoid is a poor excitation signal for closed-loop identification: since ``u + Ly = r``, the delayed samples of the past inputs and outputs span only a low-dimensional space, and the order of the VARX predictor that [`pbsid`](@ref) can determine from the data is limited to two. The default horizons of `pbsid` account for this, see [`ControlSystemIdentification.pbsid_horizons`](@ref).
 
-With **a more complex excitation** (random white-spectrum noise), all methods perform well
+With **a more complex excitation** (random white-spectrum noise), all methods perform well despite a small amount of data
 ```@example closedloop
 L = 0.5 # Feedback gain u = -L*x
 u = (x, t) -> -L * x .+ 5randn()
@@ -116,10 +121,6 @@ title = "-Lx + 5randn()"
 estimate_and_plot(generate_data(u, T=80), title=title*",  T=80")
 ```
 
-and even slightly better with more data.
-```@example closedloop
-estimate_and_plot(generate_data(u, T=8000), title=title*",  T=8000")
-```
 
 If the **feedback is strong but the excitation is weak**, the results are rather poor for all methods, it's thus important to have enough energy in the excitation compared to the feedback path.
 ```@example closedloop
@@ -129,11 +130,11 @@ title = "-Lx + 0.1randn()"
 estimate_and_plot(generate_data(u, T=80), title=title*",  T=80")
 ```
 
-In this case, we can try to increase the model order of the PEM and subspace-based methods to see if they are able to learn the noise model (which has two poles)
+In this case, we can try to increase the model order of the PEM, PBSID and subspace-based methods to see if they are able to learn the noise model (which has two poles)
 ```@example closedloop
 estimate_and_plot(generate_data(u, T=8000), 3, title=title*",  T=8000")
 ```
-learning the noise model can sometimes work reasonably well, but requires more data. You may extract the learned noise model using [`noise_model`](@ref).
+learning the noise model can sometimes work reasonably well, but requires more data. PEM and PBSID estimate the plant accurately when the state dimension is sufficient to represent both the plant and the noise model, while ARX with first-order polynomials cannot represent the noise model. You may extract the learned noise model using [`noise_model`](@ref).
 
 
 

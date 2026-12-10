@@ -27,19 +27,20 @@ u = data[:, 1:3]'
 y = data[:, 4:6]'
 d = iddata(y, u, 1) 
 ```
-The input consists of two heating inputs and one cooling input, while there are 6 outputs from temperature sensors in a cross section of the furnace.
-
 Before we estimate any model, we inspect the data
 ```@example evaporator
 plot(d, layout=6)
 ```
 
-We split the data in two, and use the first part for estimation and the second for validation. A model of order around 8 is reasonable (the paper uses 6-13). This system requires the option `zeroD=false` to be able to capture a direct feedthrough, otherwise the fit will always be rather poor.
+We split the data in two, and use the first part for estimation and the second for validation. A model of order around 8 is reasonable (the paper uses 6-13). This system requires the option `zeroD=false` to be able to capture a direct feedthrough: the recorded temperature ``y_3`` responds to the cooling water flow ``u_3`` within the same sample, and with ``D = 0``, the prediction errors of ``y_3`` are several times larger.
+
+The initial estimate for the prediction-error method is obtained with the predictor-based subspace method [`pbsid`](@ref). On this data set, the optimization started from the `pbsid` estimate converges to a lower value of the criterion, and in considerably fewer iterations, than the optimization started from the default initial estimate obtained with [`subspaceid`](@ref).
 ```@example evaporator
 dtrain = d[1:3300] # first experiment ends after 3300 seconds
 dval = d[3301:end]
 
-model,_ = newpem(dtrain, 8, zeroD=false)
+sys0 = pbsid(dtrain, 8, zeroD=false)
+model,_ = newpem(dtrain, 8; zeroD=false, sys0)
 nothing # hide
 ```
 

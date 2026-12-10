@@ -61,6 +61,14 @@ ControlSystemIdentification.varx_aic_lag
 
 See the docstrings of [`subspaceid`](@ref) and [`n4sid`](@ref) for additional arguments and more details.
 
+## Closed-loop data: PBSID
+The standard subspace methods are biased when the input is computed by output feedback. The predictor-based method [`pbsid`](@ref) (PBSIDopt) estimates a one-step VARX predictor, from which the state sequence is reconstructed, and is consistent also for closed-loop data, provided that the data is sufficiently exciting. If the controller feeds back the measured output without delay, the plant must be assumed strictly proper, `zeroD = true`. An estimate obtained with `pbsid` can be used as the initial estimate `sys0` of [`newpem`](@ref). The default horizons are computed by
+```@docs
+ControlSystemIdentification.pbsid_horizons
+ControlSystemIdentification.pbsid_full_rank_lag
+```
+See the example [Closed-loop identification](@ref) for a comparison with other methods.
+
 ## ERA and OKID
 The "Eigenvalue realization algorithm" and "Observer Kalman identification" algorithms are available as [`era`](@ref) and [`okid`](@ref). If `era` is called with a data object, `okid` is automatically used internally to produce the Markov parameters to the ERA algorithm.
 ```@example ss
