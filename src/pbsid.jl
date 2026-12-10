@@ -1,16 +1,16 @@
 """
-    pbsid(data::InputOutputData, nx = :auto; p, f = p, weight = 0, zeroD = false, stable = true, scaleU = true, verbose = false, svd = svd!)
+    pbsid(data::InputOutputData, nx = :auto; p, f = p, recursive_weight = false, zeroD = false, stable = true, scaleU = true, verbose = false, svd = svd!)
 
 Estimate a state-space model in innovation form using the predictor-based subspace identification method PBSIDopt.
 
-The method first estimates a one-step VARX predictor of order `p`. The product of the extended observability matrix and the extended controllability matrix of the predictor is formed from the Markov parameters of the VARX model, and its singular value decomposition yields an estimate of the state sequence. The system matrices are finally obtained by linear regression on the estimated state sequence. Since only the one-step predictor is estimated, the innovation is uncorrelated with the regressors also when the data is collected in closed loop, and the method is consistent under feedback provided that the input is sufficiently exciting. If the controller has a direct feedthrough from the measured output to the input, the input at time ``k`` is correlated with the innovation at time ``k``, and `zeroD = true` is then required for consistency.
+The method first estimates a one-step VARX predictor of order `p`. The product of the extended observability matrix and the extended controllability matrix of the predictor is formed from the Markov parameters of the VARX model, and the singular value decomposition of this product multiplied by the matrix of past inputs and outputs yields an estimate of the state sequence. The system matrices are finally obtained by linear regression on the estimated state sequence. Since only the one-step predictor is estimated, the innovation is uncorrelated with the regressors also when the data is collected in closed loop, and the method is consistent under feedback provided that the input is sufficiently exciting. If the controller has a direct feedthrough from the measured output to the input, the input at time ``k`` is correlated with the innovation at time ``k``, and `zeroD = true` is then required for consistency.
 
 # Arguments
 - `data`: Identification data [`iddata`](@ref)
 - `nx`: State dimension. With `:auto`, the state dimension is chosen as the number of singular values larger than the geometric mean of the largest and the smallest singular value.
 - `f`: Future horizon, the number of block rows of the extended observability matrix. Defaults to `p`, see [`ControlSystemIdentification.pbsid_horizons`](@ref).
 - `p`: Past horizon, the order of the VARX predictor (`p ≥ f`). The default is the lag order of a VARX model selected by AIC, bounded below by `nx`, see [`ControlSystemIdentification.pbsid_horizons`](@ref). The truncation of the predictor to `p` lags requires that ``(A-KC)^p`` is small. The data must be sufficiently exciting for all `p(n_u+n_y)` regressors of the predictor to be determined; with a periodic reference signal of few frequencies, this limits `p` (a warning is emitted if the regressor matrix is rank deficient).
-- `weight`: `0` for an unweighted singular value decomposition, `1` for the recursive weighting of the PBSID toolbox, in which block row ``h`` is augmented by the preceding block rows premultiplied by the output coefficients of the VARX predictor.
+- `recursive_weight`: If `true`, block row ``h`` of the matrix whose singular value decomposition yields the state sequence is augmented by the preceding block rows premultiplied by the output coefficients of the VARX predictor. If `false`, the singular value decomposition is unweighted. The weighting replaces the observability matrix of the predictor, formed from ``A-KC``, by the observability matrix of the system, formed from ``A``. If the poles of the predictor are fast, which is the case for a high signal-to-noise ratio, the unweighted singular value decomposition effectively uses only the first few block rows, while the weighted decomposition emphasizes slow and lightly damped modes of the system; this may improve multi-step prediction and the selection of the state dimension from the singular values. The weighting is not suitable for unstable systems or systems with eigenvalues close to the unit circle, for which the powers of ``A`` grow with the block row, and errors in the estimated VARX coefficients accumulate in the recursion for short or noisy data sets.
 - `zeroD`: Force the direct feedthrough `D` to be zero. Also excludes the current input from the VARX predictor.
 - `stable`: If the estimated `A` has eigenvalues on or outside the unit circle, project them into the unit disc with [`schur_stab`](@ref) and refit `B` and `K` for the modified `A`. Set `stable = false` to identify unstable plants.
 - `scaleU`: Scale the inputs to unit standard deviation during the estimation.
@@ -30,7 +30,7 @@ function pbsid(
     verbose = false,
     f = nothing,
     p = nothing,
-    weight = 0,
+    recursive_weight::Bool = false,
     stable = true,
     zeroD = false,
     svd::F1 = svd!,
@@ -44,7 +44,6 @@ function pbsid(
     f >= 1 || throw(ArgumentError("The future horizon f must be at least 1"))
     nx !== :auto && f < nx && throw(ArgumentError("f must be at least nx"))
     p >= f || throw(ArgumentError("p (past horizon) must be >= f (future horizon)"))
-    weight ∈ (0, 1) || throw(ArgumentError("weight must be 0 or 1"))
     T = float(eltype(output(d)))
     y = T.(time2(output(d)))
     u = T.(time2(input(d)))
@@ -58,7 +57,7 @@ function pbsid(
         u ./= CU
     end
 
-    s, X = _pbsid_compute_x(u, y, f, p; weight, zeroD, svd, verbose)
+    s, X = _pbsid_compute_x(u, y, f, p; recursive_weight, zeroD, svd, verbose)
     S = s.S
 
     if nx === :auto
@@ -66,7 +65,7 @@ function pbsid(
         verbose && @info "Choosing order $nx"
     end
     nx <= length(S) || throw(ArgumentError("nx must be at most f*ny = $(length(S))"))
-    verbose && @info "PBSIDopt: nx=$nx, f=$f, p=$p, weight=$weight"
+    verbose && @info "PBSIDopt: nx=$nx, f=$f, p=$p, recursive_weight=$recursive_weight"
 
     x = X[1:nx, :]
     A, B, C, D, K, Q, R, Scov = _pbsid_mats(x, u, y, p; zeroD, stable, verbose)
@@ -95,7 +94,7 @@ function pbsid(
 end
 
 
-function _pbsid_compute_x(u, y, f, p; weight=0, zeroD=false, svd=svd!, verbose=false)
+function _pbsid_compute_x(u, y, f, p; recursive_weight=false, zeroD=false, svd=svd!, verbose=false)
     nu, N = size(u)
     ny = size(y, 1)
     nz = nu + ny
@@ -127,8 +126,8 @@ function _pbsid_compute_x(u, y, f, p; weight=0, zeroD=false, svd=svd!, verbose=f
         LK[h*ny+1:(h+1)*ny, (i-1)*nz+1:i*nz] = VARX[:, (i+h-1)*nz+1:(i+h)*nz]
     end
 
-    if weight == 1
-        # Recursive weighting of the PBSID toolbox: Lʷ_h = L_h + Σ_{i=1}^h Ξᵢʸ Lʷ_{h-i},
+    if recursive_weight
+        # Recursive weighting: Lʷ_h = L_h + Σ_{i=1}^h Ξᵢʸ Lʷ_{h-i},
         # where Ξᵢʸ contains the output columns of Ξᵢ.
         for h in 1:f-1, i in 1:h
             Ξy = VARX[:, (i-1)*nz+nu+1:i*nz]
