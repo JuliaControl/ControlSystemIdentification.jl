@@ -54,7 +54,7 @@ makedocs(
             "API" => "api.md",
       ],
       warnonly = [:docs_block, :missing_docs],
-      format = Documenter.HTML(prettyurls = haskey(ENV, "CI")),
+      format = Documenter.HTML(prettyurls = haskey(ENV, "CI"), size_threshold = 400 * 2^10),
 )
 
 deploydocs(
