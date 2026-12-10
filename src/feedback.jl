@@ -1,5 +1,5 @@
 """
-    feedback_test(d::InputOutputData, n = 10; zeroD = true)
+    feedback_test(d::AbstractIdData, n = 10; zeroD = true)
 
 Test for the presence of output feedback in the data set `d` (a Granger-causality test).
 
@@ -24,7 +24,8 @@ Feedback can be detected only through its effect on the noise: if the outputs ar
 
 The ``F``-tests assume that the innovations of the input given the regressors are normally distributed with constant variance; the joint test additionally relies on a large-sample approximation and requires that the number of samples is large compared with the number of regressors. If the variance of the signals changes over the data set, the false-alarm rate may be considerably larger than the nominal significance level. The signals are centered and scaled to unit standard deviation before the regressions, and an `ArgumentError` is thrown if an input or output channel is constant or if the input channels are not jointly excited.
 """
-function feedback_test(d::InputOutputData, n::Integer = 10; zeroD::Bool = true)
+function feedback_test(d::AbstractIdData, n::Integer = 10; zeroD::Bool = true)
+    d isa Union{InputOutputData, InputOutputStateData} || throw(ArgumentError("feedback_test requires time-domain data with inputs and outputs, got $(typeof(d))"))
     n >= 1 || throw(ArgumentError("The number of lags n must be at least 1, got $n"))
     u = time2(input(d))
     y = time2(output(d))
@@ -38,9 +39,13 @@ function _standardize(x::AbstractMatrix, name)
     x = Float64.(x)
     for i in axes(x, 1)
         xi = @view x[i, :]
+        m = maximum(abs, xi)
+        isfinite(m) || throw(ArgumentError("The $name channel $i contains non-finite values"))
+        m > 0 || throw(ArgumentError("The $name channel $i is constant"))
+        xi ./= m # Avoids underflow and overflow in the sum of squares
         xi .-= mean(xi)
         σ = sqrt(sum(abs2, xi) / length(xi))
-        σ > 0 || throw(ArgumentError("The $name channel $i is constant"))
+        σ > 100eps() || throw(ArgumentError("The $name channel $i is constant"))
         xi ./= σ
     end
     x
@@ -75,11 +80,11 @@ function _feedback_test(u::Matrix{Float64}, y::Matrix{Float64}, n::Int, zeroD::B
     rss1 = vec(sum(abs2, E1, dims = 1))
     F_channels = ((rss0 .- rss1) ./ q) ./ (rss1 ./ dofE)
     p_channels = ccdf.(FDist(q, dofE), F_channels)
-    # log det(E'E) from the triangular factors of the residual matrices
-    R0 = abs.(diag(qr(E0).R))
-    R1 = abs.(diag(qr(E1).R))
-    minimum(R1) > Neff * eps() * maximum(R1) || throw(ArgumentError("The residuals of the input channels are linearly dependent; the input channels are not jointly excited"))
-    logΛ = 2 * (sum(log, R1) - sum(log, R0))
+    # The input innovations must not vanish: an input channel that is exactly predicted by the
+    # regressors, or a linear combination of input channels that is, makes the test meaningless.
+    σE1 = svdvals(E1)
+    minimum(σE1) > sqrt(eps()) * opnorm(U) || throw(ArgumentError("The inputs, or a linear combination of the input channels, are predicted exactly by the regressors; the inputs are not sufficiently excited"))
+    logΛ = 2 * (sum(log, σE1) - sum(log, svdvals(E0)))
     statistic = -(dofE - (nu - q + 1) / 2) * logΛ
     dof = nu * q
     p = ccdf(Chisq(dof), statistic)

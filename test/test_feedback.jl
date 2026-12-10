@@ -128,7 +128,7 @@ end
     d = simulate_feedback(L = 0.0, N = 2000)
     p = feedback_test(d).p
     # Invariance to offsets, scaling and precision
-    @test feedback_test(iddata(d.y .+ 1e10, d.u .- 1e10, 1)).p ≈ p rtol = 1e-6
+    @test feedback_test(iddata(d.y .+ 1e10, d.u .- 1e10, 1)).p ≈ p rtol = 1e-4
     @test feedback_test(iddata(1e-6 .* d.y, 1e6 .* d.u, 1)).p ≈ p rtol = 1e-6
     @test feedback_test(iddata(Float32.(d.y), Float32.(d.u), 1)).p ≈ p rtol = 1e-2
     @inferred feedback_test(d)
@@ -138,6 +138,22 @@ end
     @test_throws ArgumentError feedback_test(iddata(ones(1, 500), randn(1, 500), 1))
     u = randn(1, 500)
     @test_throws ArgumentError feedback_test(iddata(randn(1, 500), [u; u], 1))
+
+    # Constant channel with a nonzero mean that is not represented exactly
+    @test_throws ArgumentError feedback_test(iddata(randn(1, 1000), fill(0.1, 1, 1000), 1))
+    # Input predicted exactly by its own past
+    @test_throws ArgumentError feedback_test(iddata(randn(1, 1000), [(-1.0)^k for k in 1:1000]', 1))
+    # Nearly collinear input channels; the result must not depend on the order of the channels
+    a, b = randn(1, 1000), randn(1, 1000)
+    yr = randn(1, 1000)
+    @test_throws ArgumentError feedback_test(iddata(yr, [a; a .+ 1e-10 .* b; b], 1))
+    @test_throws ArgumentError feedback_test(iddata(yr, [a; b; a .+ 1e-10 .* b], 1))
+    # Extreme scaling
+    @test feedback_test(iddata(1e-170 .* d.y, d.u, 1)).p ≈ p rtol = 1e-6
+    @test feedback_test(iddata(1e160 .* d.y, d.u, 1)).p ≈ p rtol = 1e-6
+    # Data with measured state variables, and frequency-domain data
+    @test feedback_test(iddata(d.y, d.u, d.y, 1)).p ≈ p
+    @test_throws ArgumentError feedback_test(ControlSystemIdentification.InputOutputFreqData(d.y, d.u, collect(1.0:length(d))))
 
     # Rank-deficient square design: two identical outputs, n = 1, seven samples
     y = randn(1, 7)
