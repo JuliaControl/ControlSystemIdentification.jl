@@ -26,30 +26,30 @@ plot(
     simplot(d, model1, title=&quot;Simulation subspaceid&quot;, layout=2),
     simplot(d, model2, x0, title=&quot;Simulation PEM&quot;, layout=2),
     titlefontsize=10,
-)</code></pre><img src="d6f7fde9.svg" alt="Example block output"/><p>The simulation indicates that the fit is close to 100%, i.e., the general linear model fit the VARX model perfectly, it does not however have exactly the same structure as the original VARX model. </p><p>The estimated models on statespace form can be converted to MIMO transfer functions (polynomial models) by calling <code>tf</code>:</p><pre><code class="language-julia hljs">using ControlSystemsBase: tf
+)</code></pre><img src="02609a21.svg" alt="Example block output"/><p>The simulation indicates that the fit is close to 100%, i.e., the general linear model fit the VARX model perfectly, it does not however have exactly the same structure as the original VARX model. </p><p>The estimated models on statespace form can be converted to MIMO transfer functions (polynomial models) by calling <code>tf</code>:</p><pre><code class="language-julia hljs">using ControlSystemsBase: tf
 tf(model2.sys)</code></pre><pre class="documenter-example-output"><code class="nohighlight hljs ansi">TransferFunction{Discrete{Float64}, ControlSystemsBase.SisoRational{Float64}}
 Input 1 to output 1
-    0.40018357401899735z^3 + 0.4639567308904055z^2 + 0.02324322850535413z - 9.367506770274758e-17
------------------------------------------------------------------------------------------------------
-1.0z^4 + 0.2783773610548958z^3 + 0.2985895558679131z^2 + 0.035836452893109765z + 0.017023571371420836
+     0.8632131115453723z^3 - 0.06491623521517936z^2 + 0.07370319915198413z + 1.734723475976807e-17
+-------------------------------------------------------------------------------------------------------
+1.0z^4 - 0.22336914976219924z^3 - 0.29273224459994895z^2 + 0.014515295924777169z - 0.028574588123483926
 
 Input 1 to output 2
-   -0.8378913321812929z^3 + 0.26096774762036395z^2 - 0.32881646972229694z - 3.9898639947466563e-16
------------------------------------------------------------------------------------------------------
-1.0z^4 + 0.2783773610548958z^3 + 0.2985895558679131z^2 + 0.035836452893109765z + 0.017023571371420836
+     0.5029329620924468z^3 - 0.030083387872422263z^2 + 0.034800039792984z - 6.938893903907228e-18
+-------------------------------------------------------------------------------------------------------
+1.0z^4 - 0.22336914976219924z^3 - 0.29273224459994895z^2 + 0.014515295924777169z - 0.028574588123483926
 
 Input 2 to output 1
-     -0.9552215954073z^3 - 0.4384258246919057z^2 - 0.05891021206283701z - 4.5102810375396984e-17
------------------------------------------------------------------------------------------------------
-1.0z^4 + 0.2783773610548958z^3 + 0.2985895558679131z^2 + 0.035836452893109765z + 0.017023571371420836
+    0.034233145696261014z^3 + 0.1734583963343187z^2 + 0.34381317491014685z + 5.065392549852277e-16
+-------------------------------------------------------------------------------------------------------
+1.0z^4 - 0.22336914976219924z^3 - 0.29273224459994895z^2 + 0.014515295924777169z - 0.028574588123483926
 
 Input 2 to output 2
-   -0.08398197163017634z^3 - 0.1877288658988755z^2 + 0.2225735634745788z + 1.0061396160665481e-16
------------------------------------------------------------------------------------------------------
-1.0z^4 + 0.2783773610548958z^3 + 0.2985895558679131z^2 + 0.035836452893109765z + 0.017023571371420836
+    0.7386402783228265z^3 - 0.005117477429139372z^2 - 0.07818643931917009z - 1.491862189340054e-16
+-------------------------------------------------------------------------------------------------------
+1.0z^4 - 0.22336914976219924z^3 - 0.29273224459994895z^2 + 0.014515295924777169z - 0.028574588123483926
 
 Sample Time: 1.0 (seconds)
 Discrete-time transfer function model</code></pre><h2 id="Summary"><a class="docs-heading-anchor" href="#Summary">Summary</a><a id="Summary-1"></a><a class="docs-heading-anchor-permalink" href="#Summary" title="Permalink"></a></h2><p>The statespace model</p><p class="math-container">\[\begin{aligned}
 x^+ &amp;= Ax + Bu + Ke\\
 y &amp;= Cx + Du + e
-\end{aligned}\]</p><p>is very general and subsumes a lot of other, special-structure models, like the VARX model.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../hair_dryer/">« Hair dryer</a><a class="docs-footer-nextpage" href="../hammerstein_wiener/">Nonlinear belt drive »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Thursday 10 December 2026 09:17">Thursday 10 December 2026</span>. Using Julia version 1.13.4.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+\end{aligned}\]</p><p>is very general and subsumes a lot of other, special-structure models, like the VARX model.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../hair_dryer/">« Hair dryer</a><a class="docs-footer-nextpage" href="../hammerstein_wiener/">Nonlinear belt drive »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Thursday 10 December 2026 14:02">Thursday 10 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
