@@ -456,7 +456,9 @@ function sandwich_parameter_covariance(errfun, p, ny, Zs, ix, autodiff = AutoFor
     Hr = Symmetric(JU' * JU)
     sc = sqrt.(diag(Hr))
     Hn = Symmetric(Hr ./ (sc * sc'))
-    if !(all(>(0), sc) && eigmin(Hn) > 1e-10)
+    # The rank is determined from the singular values of the column-scaled Jacobian rather than from the eigenvalues of Hn, whose computation squares the condition number and, in low precision, does not reveal an exactly rank-deficient Jacobian.
+    σJ = all(>(0), sc) ? svdvals(JU ./ sc') : zeros(eltype(sc), 1)
+    if !(σJ[end] > max(1e-5, maximum(size(JU)) * eps(eltype(σJ)) * σJ[1]))
         error("The information matrix of the prediction-error estimate is numerically singular after the removal of the similarity directions; the parameters are not locally identifiable and the asymptotic covariance is not defined.")
     end
     # Σr = Hr⁻¹ Gr Hr⁻¹ = F F' with F = Hr⁻¹ R0', where JgU = Q0 R0. The factor of the θ-block is obtained from the QR decomposition F[1:k, :]' = QR, F F' = R'R, which avoids the loss of positive definiteness in a Cholesky factorization of the explicitly formed product when Hr is ill-conditioned.

@@ -226,7 +226,7 @@ bodeplot!(p, sys_susp(0.9), w; plotphase = false, lab = "LPV   λ=0.9", ls = :da
 p
 ```
 
-The resonance peak collapses by more than 15 dB between ``\lambda=0.1`` and
+The resonance peak decreases by about 10 dB between ``\lambda=0.1`` and
 ``\lambda=0.9``, and the LPV fit tracks it at both endpoints.
 
 ### Uncertainty of the frozen frequency responses

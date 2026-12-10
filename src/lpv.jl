@@ -63,7 +63,8 @@ Fields:
 - `Ts`: sample time
 - `nx,nu,ny`: state, input, and output dimensions
 - `R::TR`: covariance of the one-step prediction errors (innovations), or `nothing` if
-  unknown. The constructor without this argument sets `R = nothing`.
+  unknown. For a model estimated with `focus = :simulation`, it is the second moment of
+  the simulation errors. The constructor without this argument sets `R = nothing`.
 
 Call `sys(λ)` to obtain a frozen `StateSpace` at a particular operating point.
 See also [`lpv_pem`](@ref), [`lpv_warmstart`](@ref).
@@ -468,19 +469,22 @@ the named tuple has the additional field `sysp`.
 With multiple outputs, the default criterion ``\\sum_t ε_t^T ε_t`` weights all
 outputs equally, which is not efficient if the noise levels of the outputs differ
 or the noise is correlated between outputs. With `weighting = :ml`, `lpv_pem`
-computes a minimizer of ``\\log\\det \\hat Λ(θ)``, where ``\\hat Λ(θ)`` is the sample
+computes a stationary point (not necessarily a minimum) of ``\\log\\det \\hat Λ(θ)``, where ``\\hat Λ(θ)`` is the sample
 covariance of the prediction errors pooled over all datasets, i.e., the negative
 log-likelihood of Gaussian innovations with a covariance that is common to all
 datasets, after minimization over the covariance. As in [`newpem`](@ref), the
 minimizer is computed by iterative reweighting: after the unweighted fit, the model
 is refitted repeatedly, starting from the previous estimate, with the prediction
 errors whitened by the sample covariance of the previous fit. The state update of
-the predictor uses the unwhitened prediction errors. Without a regularizer, the
+the predictor uses the unwhitened prediction errors, and the whitening requires a
+positive-definite sample covariance of the prediction errors. Without a regularizer, the
 estimate is invariant to invertible linear transformations of the outputs (apart
 from the initial guess and the numerical optimization), and for a single output it
 coincides with the unweighted estimate. `weighting = :ml` requires
 `focus = :prediction` and `metric = abs2`. A `regularizer` is added to the whitened
-criterion of each refit. The refits are counted against neither `iterations` nor
+criterion of each refit, so its relative weight is defined with respect to the
+whitened prediction errors, and the estimate is then not a maximum-likelihood
+estimate. The refits are counted against neither `iterations` nor
 `time_limit`, which apply to each fit separately.
 
 # Uncertainty
@@ -502,21 +506,24 @@ reweighting, the covariance is the inverse information matrix
 
 The parametrization is not identifiable: a constant similarity transformation
 ``T`` of the state, ``A_k → T A_k T^{-1}``, ``B_k → T B_k``, ``C_k → C_k T^{-1}``,
-``K → T K``, leaves the prediction errors unchanged, and ``H`` is singular along
-these ``n_x^2`` directions. ``H`` and ``G`` are restricted to their orthogonal
-complement before ``H`` is inverted, with the initial states treated as nuisance
-parameters that are retained in the inversion but not sampled; see
+``K → T K``, ``x_{0,i} → T x_{0,i}``, leaves the prediction errors unchanged, and
+``H`` is singular along these ``n_x^2`` directions. ``H`` and ``G`` are restricted to
+the orthogonal complement of the components of these directions that do not belong to
+the initial states, with the initial states treated as nuisance parameters that are
+retained in the inversion but not sampled; see
 `ControlSystemIdentification.pem_parameter_covariance`. Since every particle is a
 perturbation of the same parameter vector, the particles share the state basis of
 `sys`. An error is thrown if the restricted ``H`` is numerically singular, i.e., if
 the parameters are not locally identifiable from the data. This occurs, for
 example, if the basis functions are linearly dependent along the measured
-scheduling trajectories, or if the datasets are recorded at distinct constant
-values of `λ`, between which the data contains no transitions, so that the frozen
-models admit different state bases.
+scheduling trajectories, for example if `λ` is constant.
 
 The distribution is asymptotic in the number of samples of each dataset and
-assumes that the model structure contains the system that generated the data, in
+assumes that the scheduling trajectories and the inputs are persistently exciting,
+i.e., that the information about every parameter, after the removal of the
+similarity directions and the initial states, grows proportionally to the number of
+samples (which does not hold if, e.g., `λ` varies only during an initial segment of
+the data), and the model structure contains the system that generated the data, in
 particular that the optimal one-step predictor has the constant gain `K`, that the
 innovations are white with a covariance that depends neither on past data nor on
 `λ`, that the predictor ``x_{t+1} = (A(λ_t) - K C(λ_t)) x_t + …`` is exponentially

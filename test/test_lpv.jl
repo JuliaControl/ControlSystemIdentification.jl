@@ -345,3 +345,24 @@ end
     @test_throws ArgumentError lpv_pem(d1, λ1, 2; basis, uncertainty = Val(true), focus = :simulation, lpv2_opts...)
     @test_throws ArgumentError lpv_pem(d1, λ1, 2; basis, uncertainty = Val(:foo), lpv2_opts...)
 end
+
+@testset "LPV PEM uncertainty rejects unidentifiable parameters in low precision" begin
+    # Two identical input channels: only the sum of the two B coefficients is identifiable.
+    for T in (Float32, Float64), seed in 1:3
+        rng = MersenneTwister(seed)
+        N = 120
+        u1 = randn(rng, T, 1, N)
+        e = T(0.2) * randn(rng, T, N)
+        y = zeros(T, 1, N)
+        x = T(0.7)
+        for t in 1:N
+            y[t] = x + e[t]
+            x = T(0.45) * x + T(0.8) * u1[t] + T(0.16) * e[t]
+        end
+        d = iddata(y, vcat(u1, u1), 0.1)
+        p0 = ComponentArray(A = fill(T(0.45), 1, 1, 1), B = reshape(T[0.25, 0.55], 1, 2, 1), C = ones(T, 1, 1, 1))
+        @test_throws ErrorException lpv_pem(d, zeros(T, N), 1; basis = l -> [one(l)], p0, K0 = fill(T(0.16), 1, 1),
+                                            x0 = [T(0.7)], zeroD = true, show_trace = false, store_trace = false,
+                                            iterations = 200, uncertainty = Val(true), nparticles = 8)
+    end
+end
