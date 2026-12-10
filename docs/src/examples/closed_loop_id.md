@@ -146,7 +146,7 @@ u = (x, t) -> -L * x .+ randn.()
 title = "-Lx + 5sin(t)"
 crosscorplot(generate_data(u, T=500), -5:10, m=:circle)
 ```
-Here, the plot clearly has significant correlation for both positive and negative lag, indicating the presence of feedback. The controller used here is a static P-controller without delay, leading to the largest correlation at lag zero, which decays over the negative lags with the dynamics of the closed-loop system. With a dynamic controller (like a PI controller), the effect would be more significant.
+Here, the plot clearly has significant correlation for both positive and negative lag, indicating the presence of feedback. The controller used here is a static P-controller without delay, leading to a correlation at lag zero, which decays over the negative lags with the dynamics of the closed-loop system. With a dynamic controller (like a PI controller), the effect would be more significant.
 
 If we remove the feedback, we get
 ```@example closedloop
@@ -157,27 +157,28 @@ crosscorplot(generate_data(u, T=500), -5:10, m=:circle)
 ```
 now, the correlation for negative lags and zero lag is mostly non-significant (below the dashed lines).
 
-If the input is not white, the cross-correlation is nonzero for negative lags also without feedback, since the output at time ``t`` is correlated with the earlier inputs, which in turn are correlated with the later inputs. Below, the input is white noise filtered through a first-order low-pass filter, and there is no feedback
+If the input is not white, the cross-correlation can be nonzero for negative lags also without feedback, since the output at time ``t`` is correlated with the earlier inputs, which may in turn be correlated with the later inputs. Below, the input is white noise filtered through a first-order low-pass filter, and there is no feedback
 ```@example closedloop
 r = lsim(tf(1, [1, -0.95], 1), randn(1, 500)).y # Colored input signal
 u = (x, t) -> r[:, t]
 crosscorplot(generate_data(u, T=500), -5:10, m=:circle)
 ```
-The correlation for negative lags is significant although the data is collected in open loop. The cross-correlation is thus an indication of feedback only if the input is white.
+The correlation for negative lags is significant although the data is collected in open loop. The cross-correlation for negative lags is thus a reliable indication of feedback only if the input is white.
 
 ### A test for feedback based on prediction of the input
-A test that is not affected by the color of the input asks whether the output contains information about the input that is not contained in the past of the input itself (a Granger-causality test). In open loop, the input is generated independently of the noise acting on the output, and the past and present outputs do not improve a prediction of ``u(t)`` from ``u(t-1), …, u(t-n)``. Under feedback, the input depends on the output. The test compares the residual sums of squares of two linear regressions of ``u(t)``: one on ``u(t-1), …, u(t-n)`` only, and one on ``u(t-1), …, u(t-n)`` and ``y(t), y(t-1), …, y(t-n)``, using an ``F``-test with ``n+1`` and ``N-2n-1`` degrees of freedom, where ``N`` is the number of regression equations. The current output ``y(t)`` is included to detect feedback without delay, which assumes that the plant has no direct feedthrough; if the plant has a direct feedthrough, ``y(t)`` must be excluded.
+A test that is not affected by the color of the input asks whether the output contains information about the input that is not contained in the past of the input itself (a Granger-causality test). In open loop, the input is generated independently of the noise acting on the output, and the past and present outputs do not improve a prediction of ``u(t)`` from ``u(t-1), …, u(t-n)``. Under feedback, the input depends on the output. The test compares the residual sums of squares of two linear regressions of ``u(t)``: one on ``u(t-1), …, u(t-n)`` only, and one on ``u(t-1), …, u(t-n)`` and ``y(t), y(t-1), …, y(t-n)``, using an ``F``-test. The current output ``y(t)`` is included to detect feedback without delay, which assumes that the plant has no direct feedthrough; if the plant has a direct feedthrough, ``y(t)`` must be excluded. The order ``n`` must be large enough for the past input to describe the dynamics of the input itself; otherwise, the past outputs, which depend on the past inputs, improve the prediction of the input also in open loop. The result should therefore not change when ``n`` is increased. Both regressions include an intercept, and the degrees of freedom of the test are computed from the ranks of the regressor matrices.
 ```@example closedloop
-using Distributions
+using Distributions, LinearAlgebra
 
 function feedback_test(d, n = 10)
     u, y = vec(input(d)), vec(output(d))
     # Regressor matrix with columns u(t-1), …, u(t-n), y(t), y(t-1), …, y(t-n)
     ut, Φ = ControlSystemIdentification.getARXregressor(u, y, n, n + 1; inputdelay = 0)
+    Φ = [ones(length(ut)) Φ]  # Intercept
+    Φ0 = Φ[:, 1:n+1]          # Regression on the past of the input only
     rss(Φ) = sum(abs2, ut - Φ * (Φ \ ut))
-    rss0 = rss(Φ[:, 1:n]) # Regression on the past of the input only
-    rss1 = rss(Φ)
-    q, dof = n + 1, length(ut) - size(Φ, 2)
+    rss0, rss1 = rss(Φ0), rss(Φ)
+    q, dof = rank(Φ) - rank(Φ0), length(ut) - rank(Φ)
     F = ((rss0 - rss1) / q) / (rss1 / dof)
     (; F, p = ccdf(FDist(q, dof), F)) # A small p-value indicates feedback
 end
@@ -195,7 +196,7 @@ At a significance level of 1 %, the test indicates feedback for both closed-loop
 
 The feedback can be detected only through its effect on the noise: if the output is predicted exactly by the past inputs, a closed-loop data set is indistinguishable from an open-loop data set with a colored input, and the dependence of the input on the past output is then explained equally well by the past input. The noise in this example has a small innovation variance, and the test therefore requires a relatively large data set to detect the feedback. The same dependence of the input on the noise is the cause of the bias of the methods that are not consistent under feedback, such as the standard subspace-based method above.
 
-A related test is available through [`residualplot`](@ref), which shows the cross-correlation between the input and the prediction errors of an estimated model also for negative lags. If the model contains the system and the noise model, the prediction errors in open loop are uncorrelated with the input for all lags, while under feedback they are correlated with the present and future inputs.
+A related test is available through [`residualplot`](@ref), which shows the cross-correlation between the input and the prediction errors of an estimated model also for negative lags. If the model contains the system and the noise model, the prediction errors in open loop are uncorrelated with the input for all lags, while under feedback they are correlated with the future inputs, and also with the present input if the feedback has no delay.
 
 
 
